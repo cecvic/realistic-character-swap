@@ -39,13 +39,10 @@ type BackendJob =
   | { status: "done"; result?: { filename?: string; path?: string; b64?: string } }
   | { status: "error"; error?: string };
 
-type SwapEntry = { filename?: string; bytes?: Buffer };
-
-const jobs = ((globalThis as { [key: symbol]: unknown })[Symbol.for("openjutsu.swapJobs")] ??=
-  new Map<string, SwapEntry>()) as Map<string, SwapEntry>;
-
+// Simple jobs use the Python backend's 12-hex IDs. The SDK uses UUIDs.
+// Routing must survive server restarts and separate Next.js workers.
 export function isSwapJob(id: string): boolean {
-  return jobs.has(id);
+  return swapBackendEnabled() && /^[a-f0-9]{12}$/.test(id);
 }
 
 function describeFromRole(role: string): string {
@@ -116,14 +113,13 @@ export async function submitSimpleBackend(
     throw new Error(typeof body.error === "string" && body.error ? body.error : SWAP_BACKEND_UNAVAILABLE);
   }
   const id = String(body.job_id);
-  jobs.set(id, {});
   return { id, status: "running", queuePosition: null, error: null, video: null, data: null };
 }
 
-async function fetchBackendJob(id: string): Promise<BackendJob> {
+async function fetchBackendJob(id: string, includeOutput = false): Promise<BackendJob> {
   let response: Response;
   try {
-    response = await backendFetch(`/api/jobs/${encodeURIComponent(id)}`);
+    response = await backendFetch(`/api/jobs/${encodeURIComponent(id)}${includeOutput ? "" : "?metadata=1"}`);
   } catch {
     throw new HttpError(502, SWAP_BACKEND_UNAVAILABLE);
   }
@@ -132,12 +128,6 @@ async function fetchBackendJob(id: string): Promise<BackendJob> {
 
 function publicFromBackend(id: string, job: BackendJob): PublicJob {
   if (job.status === "done" && job.result) {
-    const entry = jobs.get(id) ?? {};
-    if (job.result.b64 && !entry.bytes) {
-      entry.bytes = Buffer.from(job.result.b64, "base64");
-      entry.filename = job.result.filename;
-      jobs.set(id, entry);
-    }
     return {
       id,
       status: "succeeded",
@@ -146,6 +136,9 @@ function publicFromBackend(id: string, job: BackendJob): PublicJob {
       video: { id: "0", name: job.result.filename ?? "swapped.mp4", url: `/api/jobs/${id}/outputs/0` },
       data: null,
     };
+  }
+  if (job.status === "error" && job.error === "unknown job") {
+    return { id, status: "expired", queuePosition: null, error: null, video: null, data: null };
   }
   if (job.status === "error") {
     return { id, status: "failed", queuePosition: null, error: job.error ?? "The swap backend job failed.", video: null, data: null };
@@ -159,13 +152,9 @@ export async function getSwapJob(id: string): Promise<PublicJob> {
 
 export async function getSwapOutput(id: string, outputId: string, range: string | null) {
   if (outputId !== "0") throw new HttpError(404, "This job has no such output.");
-  let entry = jobs.get(id);
-  if (!entry?.bytes) {
-    await getSwapJob(id);
-    entry = jobs.get(id);
-  }
-  if (!entry?.bytes) throw new HttpError(404, "This job has no such output.");
-  const bytes: Buffer = entry.bytes;
+  const job = await fetchBackendJob(id, true);
+  if (job.status !== "done" || !job.result?.b64) throw new HttpError(404, "This job has no such output.");
+  const bytes = Buffer.from(job.result.b64, "base64");
   const match = range?.match(/^bytes=(\d*)-(\d*)$/);
   if (match && (match[1] || match[2])) {
     const start = match[1] ? parseInt(match[1], 10) : Math.max(0, bytes.length - parseInt(match[2], 10));
@@ -173,7 +162,7 @@ export async function getSwapOutput(id: string, outputId: string, range: string 
     if (!(start <= end)) throw new HttpError(404, "This job has no such output.");
     const slice = bytes.subarray(start, end + 1);
     return {
-      name: entry.filename ?? "swapped.mp4",
+      name: job.result.filename ?? "swapped.mp4",
       response: new Response(new Uint8Array(slice), {
         status: 206,
         headers: {
@@ -186,7 +175,7 @@ export async function getSwapOutput(id: string, outputId: string, range: string 
     };
   }
   return {
-    name: entry.filename ?? "swapped.mp4",
+    name: job.result.filename ?? "swapped.mp4",
     response: new Response(new Uint8Array(bytes), {
       status: 200,
       headers: {
@@ -219,10 +208,6 @@ export function swapJobEvents(request: Request, id: string): Response {
           });
           if (job === null) {
             send({ type: "error", message: SWAP_BACKEND_UNAVAILABLE });
-            break;
-          }
-          if (job.status === "error" && (job.error ?? "").includes("unknown job")) {
-            send({ type: "job", job: { id, status: "expired", queuePosition: null, error: null, video: null, data: null } });
             break;
           }
           const pub = publicFromBackend(id, job);

@@ -194,7 +194,7 @@ def run_swap(comfy, video_bytes, video_name, image_bytes, image_name,
              who="", describe="", start=0.0, seconds=3, short_side=480,
              steps=6, seed=42, lipsync=False, prefix=None, progress=None,
              motion=512, model=None, lora=None, lora_strength=None,
-             text_encoder=None, video_vae=None, describer=None):
+             text_encoder=None, video_vae=None, describer=None, on_submit=None):
     if progress:
         progress("uploading inputs to ComfyUI…")
     v_name = upload_to_comfy(comfy, video_bytes, video_name)
@@ -207,10 +207,18 @@ def run_swap(comfy, video_bytes, video_name, image_bytes, image_name,
                               text_encoder=text_encoder, video_vae=video_vae,
                               describer=describer)
     pid = submit_prompt(comfy, api)
+    if on_submit:
+        on_submit(pid, prefix)
+    return finish_swap(comfy, pid, prefix, progress)
+
+
+def finish_swap(comfy, pid, prefix, progress):
     if progress:
         progress(f"submitted (prompt {pid[:8]}), generating…")
     rec = wait_history(comfy, pid, progress=progress)
     outputs = rec.get("outputs", {})
+    if "79" in outputs:
+        outputs = {"79": outputs["79"]}
     infos = []
     for node_out in outputs.values():
         for key in ("images", "gifs", "videos"):
@@ -270,26 +278,80 @@ def run_generate(comfy, prompt_text, seed=777, progress=None):
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
+JOB_DIR = OUTPUTS_DIR / ".jobs"
 
 
-def start_job(kind, fn):
+def save_job(job_id, job):
+    # Called under JOBS_LOCK. Only small metadata goes in the journal.
+    JOB_DIR.mkdir(parents=True, exist_ok=True)
+    path = JOB_DIR / f"{job_id}.json"
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(job))
+    temp.replace(path)
+    JOBS[job_id] = job
+
+
+def get_job(job_id, metadata_only=False):
+    if not re.fullmatch(r"[a-f0-9]{12}", job_id):
+        return {"status": "error", "error": "unknown job"}
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if job is None:
+            try:
+                job = json.loads((JOB_DIR / f"{job_id}.json").read_text())
+            except (FileNotFoundError, json.JSONDecodeError):
+                return {"status": "error", "error": "unknown job"}
+            if job["status"] == "running":
+                # Only resume polling. Re-submitting would duplicate the render.
+                if job.get("prompt_id") and job["kind"] == "swap":
+                    def resume(progress, submitted):
+                        return finish_swap(job["comfy"], job["prompt_id"], job["prefix"], progress)
+                    JOBS[job_id] = job
+                    launch_worker(job_id, "swap", resume)
+                else:
+                    job = {"status": "error", "kind": job["kind"],
+                           "error": "The backend restarted before recording a recoverable prompt. Check ComfyUI history."}
+                    save_job(job_id, job)
+        public = {k: v for k, v in job.items() if k not in ("comfy", "prefix", "prompt_id")}
+    if job["status"] == "done":
+        path = Path(job["result"]["path"])
+        if not path.is_file():
+            return {"status": "error", "error": "unknown job"}
+        if not metadata_only:
+            try:
+                data = path.read_bytes()
+            except FileNotFoundError:
+                return {"status": "error", "error": "unknown job"}
+            public["result"] = {**job["result"], "b64": base64.b64encode(data).decode()}
+    return public
+
+
+def start_job(kind, fn, comfy):
     job_id = uuid.uuid4().hex[:12]
     with JOBS_LOCK:
-        JOBS[job_id] = {"status": "running", "message": "queued…", "kind": kind}
+        save_job(job_id, {"status": "running", "message": "queued…", "kind": kind, "comfy": comfy})
+    launch_worker(job_id, kind, fn)
+    return job_id
+
+
+def launch_worker(job_id, kind, fn):
+    def submitted(prompt_id, prefix):
+        with JOBS_LOCK:
+            save_job(job_id, {**JOBS[job_id], "prompt_id": prompt_id, "prefix": prefix})
+
     def runner():
         def prog(m):
             with JOBS_LOCK:
                 if job_id in JOBS:
                     JOBS[job_id]["message"] = m
         try:
-            result = fn(prog)
+            result = fn(prog, submitted)
             with JOBS_LOCK:
-                JOBS[job_id] = {"status": "done", "kind": kind, "result": result}
+                save_job(job_id, {"status": "done", "kind": kind, "result": result})
         except Exception as e:  # noqa: BLE001
             with JOBS_LOCK:
-                JOBS[job_id] = {"status": "error", "kind": kind, "error": str(e)}
+                save_job(job_id, {"status": "error", "kind": kind, "error": str(e)})
     threading.Thread(target=runner, daemon=True).start()
-    return job_id
 
 
 def read_input_bytes(payload, b64_key, name_key, path_key, fallback_name):
@@ -458,9 +520,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"comfy_ok": ok, "comfy": self.comfy, "info": info})
         elif parsed.path.startswith("/api/jobs/"):
             job_id = parsed.path.split("/")[-1]
-            with JOBS_LOCK:
-                job = JOBS.get(job_id) or {"status": "error", "error": "unknown job"}
-            self.send_json(job)
+            metadata_only = urllib.parse.parse_qs(parsed.query).get("metadata") == ["1"]
+            self.send_json(get_job(job_id, metadata_only))
         else:
             self.send_json({"error": "not found"}, 404)
 
@@ -478,14 +539,12 @@ class Handler(BaseHTTPRequestHandler):
             if not prompt_text:
                 return self.send_json({"error": "prompt is required"}, 400)
             seed = int(payload.get("seed", 777))
-            def fn(prog):
+            def fn(prog, submitted):
                 res = run_generate(comfy, prompt_text, seed, progress=prog)
-                data = Path(res["path"]).read_bytes()
-                return {"filename": res["filename"], "path": res["path"],
-                        "b64": base64.b64encode(data).decode()}
-            return self.send_json({"job_id": start_job("generate", fn)})
+                return {"filename": res["filename"], "path": res["path"]}
+            return self.send_json({"job_id": start_job("generate", fn, comfy)})
         if parsed.path == "/api/swap":
-            def fn(prog):
+            def fn(prog, submitted):
                 vb, vn = read_input_bytes(payload, "video_b64", "video_name", "video_path", "video.mp4")
                 ib, iname = read_input_bytes(payload, "image_b64", "image_name", "image_path", "character.png")
                 res = run_swap(
@@ -494,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
                     start=float(payload.get("start", 0)), seconds=float(payload.get("seconds", 3)),
                     short_side=int(payload.get("short_side", 480)), steps=int(payload.get("steps", 6)),
                     seed=int(payload.get("seed", 42)), lipsync=bool(payload.get("lipsync", False)),
-                    progress=prog,
+                    progress=prog, on_submit=submitted,
                     motion=int(payload.get("motion", 512)),
                     model=payload.get("model") or None,
                     lora=payload.get("lora") or None,
@@ -503,11 +562,9 @@ class Handler(BaseHTTPRequestHandler):
                     video_vae=payload.get("video_vae") or None,
                     describer=payload.get("describer") or None,
                 )
-                data = Path(res["path"]).read_bytes()
-                return {"path": res["path"], "filename": res["filename"],
-                        "b64": base64.b64encode(data).decode()}
+                return res
             try:
-                return self.send_json({"job_id": start_job("swap", fn)})
+                return self.send_json({"job_id": start_job("swap", fn, comfy)})
             except Exception as e:  # noqa: BLE001
                 return self.send_json({"error": str(e)}, 400)
         return self.send_json({"error": "not found"}, 404)
