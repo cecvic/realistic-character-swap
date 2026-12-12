@@ -51,6 +51,26 @@ For new clip lengths the queue scales nearby timings at the same resolution. Wit
 
 Use one backend process per output directory. The queue stores job metadata and pending inputs under `backend/outputs/.jobs/`. A restart reconnects to submitted prompts. Successful swaps release their local input copies. Failed and canceled swaps retain inputs for retry. ComfyUI manages its own uploaded copies separately.
 
+### Reusing work and measuring performance
+
+Queued Simple swaps use SHA-256 filenames for video and photo inputs. Identical files with the same extension keep the same identity across jobs. ComfyUI checks dependencies before reusing tracking, masks, encoding or other outputs. A changed character, seed, clip range or prompt still invalidates the affected nodes. ComfyUI can evict cached results under memory pressure. The backend never forces a cache hit or changes the model, precision, sampler, resolution or step count.
+
+- **Group by video** moves waiting jobs with the same video and endpoint together. It preserves order within each group and leaves the active job alone. Without this action, queue order stays manual.
+- **Stage timings** shows observed wall time for selected H3 nodes and marks confirmed cache hits. Times can include initialization and omit work during a disconnect. The ETA adjusts after ComfyUI confirms hits, using comparable cached runs or subtracting previously measured stage costs. Waiting jobs assume no hits.
+- **Backend host** reports Linux RAM and swap usage plus NVIDIA utilization, VRAM, temperature and active thermal throttling when available. These are host metrics, which can differ from the rendering device when using remote ComfyUI. Sampling is read-only and shared between queue viewers.
+- For a local backend set `SWAP_COMFY_INPUT_DIR` to the configured ComfyUI server's actual input directory, for example `$HOME/ComfyUI/input`. The deployment scripts set this automatically. The backend skips a transfer only after verifying the local file's hash. Leave it unset for remote servers. Normal uploads use ComfyUI's duplicate detection to preserve file modification times.
+- Set `SWAP_REUSE_INPUTS=0` on the backend to restore per-job upload names. ComfyUI still manages its own normal node cache.
+
+### Checking an optimization before rollout
+
+With the worker idle, render a baseline with reuse disabled. Enable reuse, warm the same source with a different photo, then repeat the baseline using its original photo, section, seed, settings and software. Check the confirmed stages and elapsed times in **Recent**. Run the following on the two original output files with FFmpeg and ffprobe installed.
+
+```bash
+python3 backend/verify_swap.py baseline.mp4 candidate.mp4
+```
+
+Exit 0 means matching decoded video frames, audio samples, timestamps and checked stream properties. Exit 1 indicates a difference. Exit 2 indicates verification could not run. The comparison is conservative and may reject differently packetized streams. Check baseline repeatability before attributing a mismatch to caching. No speedup or pixel identity is guaranteed across installations.
+
 ## CLI examples
 
 ```bash

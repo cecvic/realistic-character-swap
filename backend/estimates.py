@@ -32,7 +32,7 @@ def timing_key(job):
     return (frames, settings["short_side"], settings["steps"], settings.get("model"),
             settings.get("text_encoder"), settings.get("lora"), settings.get("video_vae"),
             settings.get("describer"), settings.get("motion", 512), settings.get("lipsync", False),
-            job["comfy"],
+            job["comfy"], tuple(job.get("cached", [])),
             device["name"], device["vram_gib"], device["ram_gib"])
 
 
@@ -78,6 +78,7 @@ def estimate(job, row, history):
     if not key:
         return None
     samples = history.get(key, [])[:10]
+    basis = " · cache hits" if job.get("cached") else ""
     if samples:
         tails = [j["finished"] - j["sample_end"] for j in samples if j.get("sample_end")]
         sample_end = job.get("sample_end")
@@ -87,11 +88,22 @@ def estimate(job, row, history):
             finish = sample_end + statistics.median(tails)
             return finish - job["started"], "Live sampling + past output times"
         seconds = statistics.median(j["finished"] - j["started"] for j in samples)
-        return seconds, f"{len(samples)} matching run{'s' if len(samples) != 1 else ''}"
+        return seconds, f"{len(samples)} matching run{'s' if len(samples) != 1 else ''}{basis}"
     # Reuse nearby lengths only on the same machine with the same settings.
     matches = [k for k in history if k[1:] == key[1:]]
     if matches:
         nearest = min(matches, key=lambda other: abs(other[0] - key[0]))
         seconds = statistics.median(j["finished"] - j["started"] for j in history[nearest][:10])
-        return seconds * key[0] / nearest[0], "Approximate · scaled from past runs"
+        return seconds * key[0] / nearest[0], "Approximate · scaled from past runs" + basis
+    if job.get("cached"):
+        # Subtract only measured costs of nodes ComfyUI actually skipped.
+        cold = history.get(timing_key({**job, "cached": []}), [])[:10]
+        adjusted = []
+        for prior in cold:
+            saved = sum(prior.get("stage_times", {}).get(node, 0) for node in job["cached"])
+            elapsed = prior["finished"] - prior["started"]
+            if 0 < saved < elapsed:
+                adjusted.append(elapsed - saved)
+        if adjusted:
+            return statistics.median(adjusted), "Approximate · measured cache savings"
     return benchmark(job, key[0])
