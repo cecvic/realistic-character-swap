@@ -1,8 +1,8 @@
 # Simple mode on the local character-swap backend
 
 This checkout wires Openjutsu's **Simple motion transfer** mode to the local
-character-swap backend (`character-swap-app/app.py`) instead of the Comfy
-SDK/proxy path. The frontend is unchanged; the seam is server-side:
+character-swap backend (`backend/app.py`) instead of the Comfy
+SDK/proxy path. Simple swaps use the persistent queue in the Python service.
 
 ```
 Browser ─▶ Next (/api/jobs, /api/jobs/[id], .../events, .../outputs, /api/setup)
@@ -21,7 +21,9 @@ README. Model pickers still read ComfyUI directly (`COMFYUI_URL`, default
 ```bash
 # 1. ComfyUI on :8188 (already configured with the swap models/nodes)
 # 2. Swap backend
-cd ../character-swap-app && python3 app.py serve --port 7860
+cd ../../backend
+python3 -m pip install -r requirements.txt
+python3 app.py serve --port 7860
 # 3. Openjutsu (this folder; .env.local already sets SWAP_BACKEND_URL)
 npm ci && npm run build && npm start   # http://127.0.0.1:3000
 ```
@@ -51,7 +53,5 @@ Defaults in `lib/model.ts` point at the local install
   than ~15 s are capped by the backend workflow).
 - Hat fix, mask margin and clip-seconds chunking are ignored in this mode.
 - Only the first enabled LoRA is passed (the backend workflow has one LoRA node).
-- No cancel: DELETE returns the job's current status (the backend has no
-  cancel endpoint).
-- Job registry is in-memory in both servers; restarting either loses
-  in-flight job mapping (the ComfyUI generation itself is unaffected).
+- Queue controls cover Simple swaps. Other modes use the SDK job manager.
+- The server reads progress from ComfyUI's WebSocket and reconciles completion with prompt history. See the [queue guide](../../README.md#swap-queue) for timing and restart behavior.

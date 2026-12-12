@@ -49,7 +49,7 @@ export const MOTION_SIZES = [512, 768, 1376] as const;
 export type MotionSize = (typeof MOTION_SIZES)[number];
 
 // Part of the source video to use, in seconds; length 0 runs to the end. VHS cuts the soundtrack to the same part.
-export type Section = { start: number; length: number };
+export type Section = { start: number; length: number; sourceDuration?: number };
 export const MIN_SECTION_SECONDS = 2;
 
 export const PLACES = ["Whole", "Start", "Middle", "End"] as const;

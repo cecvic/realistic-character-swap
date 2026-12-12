@@ -35,7 +35,7 @@ export const SWAP_BACKEND_UNAVAILABLE =
   "in character-swap-app (and ComfyUI on :8188), then try again.";
 
 type BackendJob =
-  | { status: "running"; message?: string }
+  | { status: "running" | "queued" | "canceled"; message?: string; position?: number; step?: number; steps?: number }
   | { status: "done"; result?: { filename?: string; path?: string; b64?: string } }
   | { status: "error"; error?: string };
 
@@ -91,6 +91,7 @@ export async function submitSimpleBackend(
         who: settings.target?.trim() || "person",
         describe: describeFromRole(settings.role),
         start: section.start,
+        source_duration: section.sourceDuration,
         seconds: section.length > 0 ? section.length : 0,
         short_side: shortSideFor(settings.resolution),
         motion: settings.motion,
@@ -113,7 +114,7 @@ export async function submitSimpleBackend(
     throw new Error(typeof body.error === "string" && body.error ? body.error : SWAP_BACKEND_UNAVAILABLE);
   }
   const id = String(body.job_id);
-  return { id, status: "running", queuePosition: null, error: null, video: null, data: null };
+  return { id, status: "queued", queuePosition: null, error: null, video: null, data: null };
 }
 
 async function fetchBackendJob(id: string, includeOutput = false): Promise<BackendJob> {
@@ -143,7 +144,7 @@ function publicFromBackend(id: string, job: BackendJob): PublicJob {
   if (job.status === "error") {
     return { id, status: "failed", queuePosition: null, error: job.error ?? "The swap backend job failed.", video: null, data: null };
   }
-  return { id, status: "running", queuePosition: null, error: null, video: null, data: null };
+  return { id, status: job.status, queuePosition: "position" in job ? job.position ?? null : null, error: null, video: null, data: null };
 }
 
 export async function getSwapJob(id: string): Promise<PublicJob> {
@@ -212,18 +213,18 @@ export function swapJobEvents(request: Request, id: string): Response {
           }
           const pub = publicFromBackend(id, job);
           send({ type: "job", job: pub });
-          if (job.status === "running") {
+          if (job.status === "running" || job.status === "queued") {
             const message = job.message ?? "";
-            if (message && message !== lastMessage) {
+            if (message && (message !== lastMessage || job.steps)) {
               lastMessage = message;
               send({
                 type: "progress",
                 node: { title: message, classType: "SwapBackend", clip: null },
-                step: null,
-                steps: null,
+                step: job.step ?? null,
+                steps: job.steps ?? null,
               });
             }
-            await sleep(5000);
+            await sleep(2000);
             continue;
           }
           break;
@@ -241,4 +242,16 @@ export function swapJobEvents(request: Request, id: string): Response {
   return new Response(stream, {
     headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" },
   });
+}
+
+export async function swapQueue(command?: { action: string; id?: string }): Promise<Response> {
+  try {
+    const response = await backendFetch("/api/queue", {
+      cache: "no-store",
+      ...(command && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(command) }),
+    });
+    return Response.json(await response.json(), { status: response.status, headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return Response.json({ error: SWAP_BACKEND_UNAVAILABLE }, { status: 502 });
+  }
 }
