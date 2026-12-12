@@ -9,6 +9,7 @@ import { CLIP_SECONDS, DEFAULT_TARGET, MARGINS, MAX_SEED, MIN_SECTION_SECONDS, M
 import { MAX_CHARACTERS } from "../lib/advanced.ts";
 import { ACCELERATIONS, DEFAULT_DESCRIBER, DEFAULT_MODEL, hasSpeedLora, isSpeedLora, MAX_LORAS, STEPS, STRENGTH, type Acceleration, type Lora, type ModelFiles } from "../lib/model.ts";
 import type { EditMode, FitSummary, PaintKeyframe, PlacementKeyframe } from "../lib/object.ts";
+import { SwapQueue } from "./swap-queue.tsx";
 import { Welcome } from "./welcome.tsx";
 import { ObjectPlacement } from "./object-placement.tsx";
 import { FromPicture } from "./from-picture.tsx";
@@ -283,6 +284,11 @@ export function Openjutsu() {
   const [formError, setFormError] = useState("");
 
   const [run, setRun] = useState<Run | null>(null);
+  const [pendingBatch, setPendingBatch] = useState<File[]>([]);
+  const [batch, setBatch] = useState<File[]>([]);
+  const [queueEnabled, setQueueEnabled] = useState(false);
+  const [queueRefresh, setQueueRefresh] = useState(0);
+  const [queueNotice, setQueueNotice] = useState("");
   const [history, setHistory] = useState<PastRun[]>([]);
   const [job, setJob] = useState<PublicJob | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -408,6 +414,8 @@ export function Openjutsu() {
   function chooseVideo(files: File[]) {
     const file = files[0];
     if (!file) return;
+    setBatch([]);
+    setPendingBatch([]);
     if (video) URL.revokeObjectURL(video.url);
     const url = URL.createObjectURL(file);
     setVideo({ file, url, duration: 0, width: 0, height: 0 });
@@ -504,8 +512,34 @@ export function Openjutsu() {
     setLook({ file: files[0], url: URL.createObjectURL(files[0]) });
   }
 
-  async function submit(kind: Kind, review?: Review) {
+  async function videoDuration(file: File): Promise<number> {
+    const probe = document.createElement("video");
+    const url = URL.createObjectURL(file);
+    try {
+      return await new Promise(resolve => {
+        const timer = setTimeout(() => resolve(0), 3000);
+        probe.onloadedmetadata = probe.onerror = () => {
+          clearTimeout(timer);
+          resolve(Number.isFinite(probe.duration) ? probe.duration : 0);
+        };
+        probe.preload = "metadata";
+        probe.src = url;
+      });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async function uploadJob(form: FormData) {
+    const response = await fetch("/api/jobs", { method: "POST", body: form });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error ?? "Could not start the job.");
+    return body;
+  }
+
+  async function submit(kind: Kind, review?: Review, remaining?: File[]) {
     if (!video || (kind === "fit" ? !placement.length : kind !== "mask" && kind !== "people" && !ready)) return;
+    setQueueNotice("");
     setSubmitting(true);
     setCheckingSetup(true);
     setSetup(null);
@@ -513,6 +547,7 @@ export function Openjutsu() {
     const form = new FormData();
     form.set("mode", kind);
     form.set("video", video.file);
+    if (whole && kind === "simple" && queueEnabled && video.duration > 0) form.set("source_duration", String(video.duration));
     if (!whole) {
       form.set("start", part.start.toFixed(2));
       form.set("length", part.length.toFixed(2));
@@ -628,17 +663,36 @@ export function Openjutsu() {
       setSetup(result);
       if (!result.ok) return;
       setCheckingSetup(false);
-      const response = await fetch("/api/jobs", { method: "POST", body: form });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error ?? "Could not start the job.");
-      const next: Run = { id: body.id, kind, margin, clips: Math.max(clips, 1), clipSeconds: kind === "face" ? chunkSeconds : clipSeconds, startedAt: Date.now(), frames };
-      writeRun(next);
-      setHistory((list) => [next, ...list.filter((p) => p.id !== next.id)].slice(0, HISTORY_LENGTH));
-      setJob(body);
-      setProgress(null);
-      setPreview("");
-      setStreamError("");
-      setRun(next);
+      const enqueue = kind === "simple" && queueEnabled;
+      const sources = enqueue ? remaining ?? [video.file, ...batch] : [video.file];
+      for (const [index, file] of sources.entries()) {
+        form.set("video", file);
+        if (whole && file !== video.file) form.set("source_duration", String(await videoDuration(file)));
+        if (sources.length > 1) setQueueNotice(`Uploading ${index + 1} of ${sources.length} · ${file.name}`);
+        const body = await uploadJob(form).catch(error => {
+          if (enqueue && (sources.length > 1 || remaining)) {
+            setPendingBatch(sources.slice(index));
+            setQueueNotice(`${index} added. Check the queue before retrying the remaining ${sources.length - index}.`);
+          }
+          throw error;
+        });
+        const next: Run = { id: body.id, kind, margin, clips: Math.max(clips, 1), clipSeconds: kind === "face" ? chunkSeconds : clipSeconds, startedAt: Date.now(), frames };
+        if (kind === "simple" && body.status === "queued" && /^[0-9a-f]{12}$/.test(body.id)) {
+          setQueueRefresh(value => value + 1);
+          setQueueNotice(`Added ${index + 1} of ${sources.length} to the swap queue.`);
+          if (run) reset();
+          continue;
+        }
+        writeRun(next);
+        setHistory((list) => [next, ...list.filter((p) => p.id !== next.id)].slice(0, HISTORY_LENGTH));
+        setJob(body);
+        setProgress(null);
+        setPreview("");
+        setStreamError("");
+        setRun(next);
+        break;
+      }
+      if (enqueue) { setBatch([]); setPendingBatch([]); }
     } catch (error) {
       setFormError(error instanceof Error ? error.message : "Could not start the job.");
     } finally {
@@ -711,6 +765,11 @@ export function Openjutsu() {
         </div>
         <button className="secondary" disabled={!!run || submitting} onClick={() => setWelcome(true)}>Welcome &amp; models</button>
       </header>
+
+      <SwapQueue refresh={queueRefresh} onAvailable={setQueueEnabled} onOpen={(id, created) => {
+        reset();
+        reopen({ id, kind: "simple", startedAt: created * 1000, margin: "normal", clips: 1, clipSeconds, frames: "" });
+      }} />
 
       <nav className="modes" aria-label="Mode">
         {MODES.map((m) => (
@@ -786,6 +845,26 @@ export function Openjutsu() {
                     <small>{video.file.name}{video.duration ? ` · ${video.duration.toFixed(1)} s` : ""}</small>
                     <DropZone accept="video/*,.mkv" onFiles={chooseVideo} className="link">Replace</DropZone>
                   </div>
+                  {queueEnabled && mode === "simple" && !submitting && (
+                    <div className="batch-pick">
+                      <DropZone accept="video/*,.mkv" multiple onFiles={files => {
+                        setBatch(files);
+                        setPendingBatch([]);
+                      }} className="link">{batch.length ? "Replace additional videos" : "Add more videos"}</DropZone>
+                      {!!batch.length && <>
+                        <small>{batch.length + 1} swaps with the same character and settings. {whole ? "Each uses up to 15 seconds." : "The selected time range applies to every video."}</small>
+                        {batch.map((file, index) => (
+                          <div className="row" key={index}>
+                            <small>{file.name}</small>
+                            <button className="secondary" onClick={() => {
+                              setBatch(batch.filter((_, i) => index !== i));
+                              setPendingBatch([]);
+                            }}>Remove</button>
+                          </div>
+                        ))}
+                      </>}
+                    </div>
+                  )}
                   {video.duration > MIN_SECTION_SECONDS && (
                     <>
                       <div className="setting">
@@ -1156,10 +1235,14 @@ export function Openjutsu() {
                 <button className="primary" disabled={!video || !character || submitting} onClick={() => submit("montage")}>{submitting ? checkingSetup ? "Checking setup…" : "Uploading…" : "Generate"}</button>
               </>) : (
                 <button className="primary" disabled={!video || !ready || submitting} onClick={() => submit(generateKind)}>
-                  {submitting ? checkingSetup ? "Checking setup…" : "Uploading…" : "Generate"}
+                  {submitting ? checkingSetup ? "Checking setup…" : "Uploading…" : queueEnabled && generateKind === "simple" ? batch.length ? `Queue ${batch.length + 1} swaps` : "Add to queue" : "Generate"}
                 </button>
               )}
             </div>
+            {!submitting && mode === "simple" && pendingBatch.length > 0 && (
+              <button className="secondary" onClick={() => submit("simple", undefined, pendingBatch)}>Retry remaining ({pendingBatch.length})</button>
+            )}
+            {queueNotice && <span role="status">{queueNotice}</span>}
             <small>{colorFix
               ? !video ? "Add a video." : ready ? `${(part.length || video.duration).toFixed(1)} s of video` : "Turn on detail contrast, the tone mapper or both."
               : clips && ready
@@ -1250,7 +1333,7 @@ function RunView({ run, job, progress, preview, streamError, now, before, onCanc
       <section className="panel">
         <h2>{status === "canceled" ? "Canceled" : status === "succeeded" ? "Finished without a video" : status === "expired" ? "Job no longer available" : "Something went wrong"}</h2>
         {job?.error && <p className="error">{job.error}</p>}
-        {status === "expired" && <p className="hint">ComfyUI no longer knows this job, for example after a restart. Finished videos are in ComfyUI&apos;s output/{run.kind === "object" ? "h3_oneclick_edit" : run.kind === "face" ? "openjutsu_face" : run.kind === "color" ? "openjutsu_color" : "h3_oneclick_swap"} folder.</p>}
+        {status === "expired" && <p className="hint">ComfyUI no longer knows this job, for example after a restart. Finished videos are in ComfyUI&apos;s output/{run.kind === "simple" && /^[a-f0-9]{12}$/.test(run.id) ? "Realistic Character Swap" : run.kind === "object" ? "h3_oneclick_edit" : run.kind === "face" ? "openjutsu_face" : run.kind === "color" ? "openjutsu_color" : "h3_oneclick_swap"} folder.</p>}
         <div className="row">
           {status !== "succeeded" && onRetry && <button className="primary" onClick={onRetry}>Retry</button>}
           {(status === "failed" || status === "expired") && <CopyDetails lines={[jobLine(run, job), job?.error ? `Error: ${job.error}` : "", streamError && `Stream error: ${streamError}`]} />}

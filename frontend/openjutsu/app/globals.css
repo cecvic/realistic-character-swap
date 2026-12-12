@@ -252,3 +252,23 @@ input[type="range"] { accent-color: var(--accent); width: 220px; max-width: 100%
   .welcome-actions > .row { width: 100%; }
   .welcome-actions button { flex: 1; }
 }
+
+.swap-queue { gap: 10px; }
+.queue-header, .queue-actions, .queue-timing > div { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.queue-header h2 { margin-right: auto; }
+.queue-header .secondary, .queue-actions button { padding: 7px 12px; font-size: 13px; border-radius: 9px; }
+.queue-list { display: grid; max-height: 390px; overflow: auto; }
+.queue-list:empty { display: none; }
+.queue-list article { display: grid; grid-template-columns: 1fr 1.3fr auto; gap: 16px; align-items: center; border-top: 1px solid var(--line); padding: 14px 0; }
+.queue-source, .queue-timing { display: grid; gap: 4px; min-width: 0; }
+.queue-source > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-timing { font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.queue-timing progress { width: 100%; height: 9px; accent-color: var(--accent); }
+.queue-actions button { border: 1px solid var(--line); background: var(--panel-2); }
+.queue-actions a { color: var(--accent); font-size: 13px; }
+@media (max-width: 720px) {
+  .queue-list article { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .queue-header h2 { flex-basis: 100%; }
+}
+.batch-pick { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.batch-pick .secondary { font-size: 12px; padding: 4px 8px; }

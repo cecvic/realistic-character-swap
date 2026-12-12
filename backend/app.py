@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reusable local app around the Realistic Character Swap ComfyUI workflow.
 
-No third-party dependencies (standard library only). Requires a running
+Install backend/requirements.txt for live ComfyUI progress. Requires a running
 ComfyUI server (default http://127.0.0.1:8188) with:
   - custom node packs: comfyui-h3-oneclick-swap,
     ComfyUI-Fantastic-MiniMaxH3-PromptBuilder
@@ -14,10 +14,14 @@ Usage:
       --describe "Nowearing..." --duration 5 --short-side 736 --start 3 \
       --out swapped.mp4
 """
+from estimates import hardware_profile
+from swap_queue import Canceled, QueueConflict, SwapQueue, watch_prompt
+
 import argparse
 import base64
 import http.client
 import json
+import math
 import mimetypes
 import re
 import sys
@@ -53,6 +57,14 @@ def http_json(method, url, payload=None, timeout=60):
 def http_bytes(url, timeout=120):
     with urllib.request.urlopen(url, timeout=timeout) as r:
         return r.read()
+
+
+def detect_hardware(comfy):
+    try:
+        return hardware_profile(http_json("GET", comfy.rstrip("/") + "/system_stats", timeout=3))
+    except (OSError, http.client.HTTPException, ValueError, TypeError, AttributeError):
+        # Missing telemetry must never prevent a render.
+        return None
 
 
 def comfy_alive(comfy):
@@ -103,27 +115,46 @@ def upload_to_comfy(comfy, data_bytes, filename):
     return resp.get("name", filename)
 
 
-def submit_prompt(comfy, api):
-    resp = http_json("POST", comfy.rstrip("/") + "/prompt", {"prompt": api}, timeout=60)
+def submit_prompt(comfy, api, prompt_id=None):
+    payload = {"prompt": api}
+    if prompt_id:
+        payload.update(prompt_id=prompt_id, client_id=prompt_id)
+    resp = http_json("POST", comfy.rstrip("/") + "/prompt", payload, timeout=60)
     if resp.get("node_errors"):
         raise RuntimeError(f"ComfyUI rejected the prompt: {json.dumps(resp['node_errors'], indent=2)[:2000]}")
     return resp["prompt_id"]
 
 
-def wait_history(comfy, prompt_id, timeout=7200, progress=None):
+def wait_history(comfy, prompt_id, timeout=7200, progress=None, job=None):
     t0 = time.time()
     last_msg = 0
     while True:
         elapsed = time.time() - t0
-        if elapsed > timeout:
+        if job is None and elapsed > timeout:
             raise TimeoutError(f"Timed out after {timeout}s waiting for prompt {prompt_id}")
-        with urllib.request.urlopen(
-            comfy.rstrip("/") + "/history/" + prompt_id, timeout=30
-        ) as r:
-            rec = json.load(r).get(prompt_id)
+        try:
+            rec = http_json("GET", comfy.rstrip("/") + "/history/" + prompt_id, timeout=30).get(prompt_id)
+            if job and not rec and (job.get("cancel_requested") or elapsed - last_msg >= 30):
+                last_msg = elapsed
+                queue = http_json("GET", comfy.rstrip("/") + "/queue", timeout=10)
+                if not any(row[1] == prompt_id for rows in queue.values() for row in rows):
+                    # It can finish between the history and queue reads.
+                    rec = http_json("GET", comfy.rstrip("/") + "/history/" + prompt_id).get(prompt_id)
+                    if not rec:
+                        if job.get("cancel_requested"):
+                            raise Canceled()
+                        raise RuntimeError("ComfyUI lost this prompt. Check its output before retrying.")
+        except (OSError, http.client.HTTPException) as error:
+            if not job:
+                raise
+            SWAPS.progress(job, None, f"Reconnecting to ComfyUI ({error})", None, None)
+            time.sleep(5)
+            continue
         if rec:
             status = rec.get("status", {})
             for kind, payload in status.get("messages", []):
+                if kind == "execution_interrupted" and job:
+                    raise Canceled()
                 if kind == "execution_error":
                     raise RuntimeError(
                         f"ComfyUI execution error in node {payload.get('node_id')}: "
@@ -135,7 +166,7 @@ def wait_history(comfy, prompt_id, timeout=7200, progress=None):
         if progress and elapsed - last_msg >= 30:
             last_msg = elapsed
             progress(f"running… {elapsed/60:.1f} min elapsed")
-        time.sleep(5)
+        time.sleep(2 if job else 5)
 
 
 def download_output(comfy, file_info, out_path):
@@ -194,11 +225,12 @@ def run_swap(comfy, video_bytes, video_name, image_bytes, image_name,
              who="", describe="", start=0.0, seconds=3, short_side=480,
              steps=6, seed=42, lipsync=False, prefix=None, progress=None,
              motion=512, model=None, lora=None, lora_strength=None,
-             text_encoder=None, video_vae=None, describer=None):
+             text_encoder=None, video_vae=None, describer=None, job=None):
     if progress:
         progress("uploading inputs to ComfyUI…")
     v_name = upload_to_comfy(comfy, video_bytes, video_name)
     i_name = upload_to_comfy(comfy, image_bytes, image_name)
+    del video_bytes, image_bytes
     prefix = prefix or ("app-" + uuid.uuid4().hex[:8])
     api = patch_swap_template(v_name, i_name, who, describe, start, seconds,
                               short_side, steps, seed, lipsync, prefix,
@@ -206,11 +238,19 @@ def run_swap(comfy, video_bytes, video_name, image_bytes, image_name,
                               lora_strength=lora_strength,
                               text_encoder=text_encoder, video_vae=video_vae,
                               describer=describer)
+    if job:
+        return monitor_swap(job, api, prefix)
     pid = submit_prompt(comfy, api)
+    return finish_swap(comfy, pid, prefix, progress)
+
+
+def finish_swap(comfy, pid, prefix, progress, job=None):
     if progress:
         progress(f"submitted (prompt {pid[:8]}), generating…")
-    rec = wait_history(comfy, pid, progress=progress)
+    rec = wait_history(comfy, pid, progress=progress, job=job)
     outputs = rec.get("outputs", {})
+    if "79" in outputs:
+        outputs = {"79": outputs["79"]}
     infos = []
     for node_out in outputs.values():
         for key in ("images", "gifs", "videos"):
@@ -268,28 +308,91 @@ def run_generate(comfy, prompt_text, seed=777, progress=None):
 # Web jobs
 # --------------------------------------------------------------------------
 
-JOBS = {}
-JOBS_LOCK = threading.Lock()
+JOB_DIR = OUTPUTS_DIR / ".jobs"
 
 
-def start_job(kind, fn):
+def monitor_swap(job, graph, prefix):
+    comfy = job["comfy"]
+    resume = bool(job.get("prompt_id"))
+    pid = job.get("prompt_id") or str(uuid.uuid4())
+    ready = threading.Event()
+    stop = threading.Event()
+
+    def update(node, title, step, steps):
+        SWAPS.progress(job, node, title, step, steps)
+
+    watcher = threading.Thread(target=watch_prompt, daemon=True,
+                               args=(comfy, pid, graph, update, stop, ready))
+    watcher.start()
+    try:
+        if not resume:
+            ready.wait(5)
+            SWAPS.submitted(job, pid, prefix)
+            try:
+                actual = submit_prompt(comfy, graph, pid)
+            except urllib.error.HTTPError:
+                raise
+            except (OSError, http.client.HTTPException):
+                # A lost POST response does not mean the GPU rejected the job.
+                actual = pid
+            if actual != pid:
+                SWAPS.submitted(job, actual, prefix)
+                pid = actual
+        return finish_swap(comfy, pid, prefix, None, job)
+    finally:
+        stop.set()
+
+
+def execute_swap(job):
+    if job.get("prompt_id"):
+        return monitor_swap(job, json.loads(TEMPLATE_PATH.read_text()), job["prefix"])
+    SWAPS.set_hardware(job, detect_hardware(job["comfy"]))
+    folder = JOB_DIR / job["inputs"]
+    settings = job["settings"].copy()
+    video_name = job["id"] + "-" + settings.pop("video_name")
+    image_name = job["id"] + "-" + settings.pop("image_name")
+    return run_swap(job["comfy"], (folder / "video").read_bytes(), video_name,
+                    (folder / "photo").read_bytes(), image_name, job=job, **settings)
+
+
+def cancel_prompt(job):
+    url = job["comfy"] + "/api/jobs/" + job["prompt_id"] + "/cancel"
+    return http_json("POST", url, {}, timeout=5).get("cancelled")
+
+
+SWAPS: SwapQueue
+GENERATIONS = {}
+
+
+def start_generation(comfy, prompt, seed):
     job_id = uuid.uuid4().hex[:12]
-    with JOBS_LOCK:
-        JOBS[job_id] = {"status": "running", "message": "queued…", "kind": kind}
+    GENERATIONS[job_id] = {"status": "running", "message": "Generating character"}
+
     def runner():
-        def prog(m):
-            with JOBS_LOCK:
-                if job_id in JOBS:
-                    JOBS[job_id]["message"] = m
         try:
-            result = fn(prog)
-            with JOBS_LOCK:
-                JOBS[job_id] = {"status": "done", "kind": kind, "result": result}
-        except Exception as e:  # noqa: BLE001
-            with JOBS_LOCK:
-                JOBS[job_id] = {"status": "error", "kind": kind, "error": str(e)}
+            result = run_generate(comfy, prompt, seed)
+            result.pop("data")
+            GENERATIONS[job_id] = {"status": "done", "kind": "generate", "result": result}
+        except Exception as error:
+            GENERATIONS[job_id] = {"status": "error", "error": str(error)}
+
     threading.Thread(target=runner, daemon=True).start()
     return job_id
+
+
+def get_job(job_id, metadata_only=False):
+    job = SWAPS.lookup(job_id) or GENERATIONS.get(job_id)
+    if not job:
+        return {"status": "error", "error": "unknown job"}
+    if job["status"] != "done":
+        return job
+    path = Path(job["result"]["path"])
+    if not path.is_file():
+        return {"status": "error", "error": "unknown job"}
+    if metadata_only:
+        return job
+    data = base64.b64encode(path.read_bytes()).decode()
+    return {**job, "result": {**job["result"], "b64": data}}
 
 
 def read_input_bytes(payload, b64_key, name_key, path_key, fallback_name):
@@ -376,8 +479,9 @@ async function pollJob(id, onDone){
   while(true){
     const r = await fetch('/api/jobs/'+id); const j = await r.json();
     if(j.status==='done') return onDone(j.result);
+    if(j.status==='canceled') throw new Error('Job canceled');
     if(j.status==='error') throw new Error(j.error);
-    $('status').textContent = j.message || 'running…';
+    $('status').textContent = j.status==='queued' ? 'Queued #'+j.position : j.message || 'running…';
     await new Promise(r=>setTimeout(r,5000));
   }
 }
@@ -456,11 +560,12 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/health":
             ok, info = comfy_alive(self.comfy)
             self.send_json({"comfy_ok": ok, "comfy": self.comfy, "info": info})
+        elif parsed.path == "/api/queue":
+            self.send_json(SWAPS.snapshot())
         elif parsed.path.startswith("/api/jobs/"):
             job_id = parsed.path.split("/")[-1]
-            with JOBS_LOCK:
-                job = JOBS.get(job_id) or {"status": "error", "error": "unknown job"}
-            self.send_json(job)
+            metadata_only = urllib.parse.parse_qs(parsed.query).get("metadata") == ["1"]
+            self.send_json(get_job(job_id, metadata_only))
         else:
             self.send_json({"error": "not found"}, 404)
 
@@ -472,44 +577,47 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode() or "{}")
         except Exception:
             return self.send_json({"error": "invalid JSON body"}, 400)
+        if not isinstance(payload, dict):
+            return self.send_json({"error": "Expected a JSON object."}, 400)
         comfy = (payload.get("comfy") or self.comfy).rstrip("/")
         if parsed.path == "/api/generate":
             prompt_text = (payload.get("prompt") or "").strip()
             if not prompt_text:
                 return self.send_json({"error": "prompt is required"}, 400)
             seed = int(payload.get("seed", 777))
-            def fn(prog):
-                res = run_generate(comfy, prompt_text, seed, progress=prog)
-                data = Path(res["path"]).read_bytes()
-                return {"filename": res["filename"], "path": res["path"],
-                        "b64": base64.b64encode(data).decode()}
-            return self.send_json({"job_id": start_job("generate", fn)})
-        if parsed.path == "/api/swap":
-            def fn(prog):
-                vb, vn = read_input_bytes(payload, "video_b64", "video_name", "video_path", "video.mp4")
-                ib, iname = read_input_bytes(payload, "image_b64", "image_name", "image_path", "character.png")
-                res = run_swap(
-                    comfy, vb, vn, ib, iname,
-                    who=payload.get("who", "woman"), describe=payload.get("describe", ""),
-                    start=float(payload.get("start", 0)), seconds=float(payload.get("seconds", 3)),
-                    short_side=int(payload.get("short_side", 480)), steps=int(payload.get("steps", 6)),
-                    seed=int(payload.get("seed", 42)), lipsync=bool(payload.get("lipsync", False)),
-                    progress=prog,
-                    motion=int(payload.get("motion", 512)),
-                    model=payload.get("model") or None,
-                    lora=payload.get("lora") or None,
-                    lora_strength=payload.get("lora_strength"),
-                    text_encoder=payload.get("text_encoder") or None,
-                    video_vae=payload.get("video_vae") or None,
-                    describer=payload.get("describer") or None,
-                )
-                data = Path(res["path"]).read_bytes()
-                return {"path": res["path"], "filename": res["filename"],
-                        "b64": base64.b64encode(data).decode()}
+            return self.send_json({"job_id": start_generation(comfy, prompt_text, seed)})
+        if parsed.path == "/api/queue":
+            if payload.get("id") is not None and not isinstance(payload["id"], str):
+                return self.send_json({"error": "Invalid job ID."}, 400)
             try:
-                return self.send_json({"job_id": start_job("swap", fn)})
-            except Exception as e:  # noqa: BLE001
-                return self.send_json({"error": str(e)}, 400)
+                SWAPS.control(payload.get("action"), payload.get("id"))
+                return self.send_json(SWAPS.snapshot())
+            except QueueConflict as error:
+                return self.send_json({"error": str(error)}, 409)
+            except OSError as error:
+                return self.send_json({"error": str(error)}, 502)
+        if parsed.path == "/api/swap":
+            try:
+                video, video_name = read_input_bytes(payload, "video_b64", "video_name", "video_path", "video.mp4")
+                photo, image_name = read_input_bytes(payload, "image_b64", "image_name", "image_path", "character.png")
+                settings = dict(video_name=video_name, image_name=image_name,
+                                who=payload.get("who", "woman"), describe=payload.get("describe", ""),
+                                start=float(payload.get("start", 0)), seconds=float(payload.get("seconds", 3)),
+                                short_side=int(payload.get("short_side", 480)), steps=int(payload.get("steps", 6)),
+                                seed=int(payload.get("seed", 42)), lipsync=bool(payload.get("lipsync", False)),
+                                motion=int(payload.get("motion", 512)))
+                for key in ("model", "lora", "lora_strength", "text_encoder", "video_vae", "describer"):
+                    if payload.get(key) is not None:
+                        if key != "lora_strength" and not isinstance(payload[key], str):
+                            raise ValueError(f"Invalid {key} filename.")
+                        settings[key] = payload[key]
+                duration = float(payload.get("source_duration") or 0)
+                if not all(math.isfinite(v) and v >= 0 for v in (duration, settings["seconds"], settings["start"])):
+                    raise ValueError("Invalid clip timing.")
+                job_id = SWAPS.enqueue(settings, comfy, video, photo, duration, detect_hardware(comfy))
+                return self.send_json({"job_id": job_id})
+            except (OSError, ValueError, TypeError) as error:
+                return self.send_json({"error": str(error)}, 400)
         return self.send_json({"error": "not found"}, 404)
 
 
@@ -518,6 +626,7 @@ class Handler(BaseHTTPRequestHandler):
 # --------------------------------------------------------------------------
 
 def main():
+    global SWAPS
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--comfy", default=DEFAULT_COMFY, help="ComfyUI base URL")
     sub = ap.add_subparsers(dest="cmd")
@@ -576,6 +685,8 @@ def main():
     if args.cmd == "serve":
         Handler.comfy = args.comfy
         server = ThreadingHTTPServer((args.host, args.port), Handler)
+        SWAPS = SwapQueue(JOB_DIR, execute_swap, cancel_prompt)
+        threading.Thread(target=SWAPS.run, daemon=True).start()
         print(f"Serving http://{args.host}:{args.port}  (Ctrl+C to stop)")
         try:
             server.serve_forever()

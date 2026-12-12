@@ -16,7 +16,7 @@ Browser ─▶ OpenJutsu (Next.js, :3000) ─▶ swap backend (app.py, :7860) �
 | Path | What |
 |---|---|
 | `backend/workflow.json` | ComfyUI graph (drag into ComfyUI). Defaults to the exact upstream INT8 Singularity model. The graph's own **Quick start** note documents inputs. |
-| `backend/app.py` | Dependency-free Python backend + web UI + CLI (generate character, run swap via ComfyUI API, poll, download result). |
+| `backend/app.py` | Python backend + web UI + CLI (generate character, run swap via ComfyUI API, poll, download result). |
 | `backend/template_api.json` | API-format prompt the backend patches per run. |
 | `frontend/openjutsu/` | [OpenJutsu](https://github.com/D3voz/openjutsu) UI (MIT), with Simple mode wired to the backend above. See `frontend/openjutsu/SWAP_BACKEND.md`. |
 | `deploy/` | One-shot VM installer + model manifest + RunPod start script + systemd units. |
@@ -34,10 +34,24 @@ bash deploy/bootstrap.sh --start-services   # installs ComfyUI, nodes, models (~
 
 Or use the pieces yourself: run ComfyUI (with the two custom-node packs from
 `deploy/bootstrap.sh` installed and the models from `deploy/models.tsv` in
-`ComfyUI/models/`), then `python3 backend/app.py serve --port 7860`, then
+`ComfyUI/models/`), install `python3 -m pip install -r backend/requirements.txt` in your virtual environment. Run `python3 backend/app.py serve --port 7860`, then
 `npm ci && npm run build && npm start` in `frontend/openjutsu`.
 
-CLI examples:
+## Swap queue
+
+Use **Simple motion transfer** with `SWAP_BACKEND_URL` configured. Select a video and a character, then choose **Add to queue**. Use **Add more videos** to submit a batch with the same character, settings and time range. You can edit the form and submit more jobs while the GPU is busy.
+
+The queue runs one swap at a time. **Pause queue** holds waiting jobs while the current swap finishes. **Move to front** changes which swap goes next. **Cancel** targets only the selected job. **Recent** shows the last 30 finished jobs with downloads and retry controls for failed or canceled jobs.
+
+Progress comes from ComfyUI events and refreshes every two seconds. Percentages and step counts describe the current stage. Each job shows the primary device and VRAM reported by ComfyUI. The backend checks hardware at submission and again at dispatch.
+
+**Estimated finish** includes earlier jobs in the queue. The estimate uses the median of up to ten successful swaps on the same ComfyUI endpoint with matching GPU, VRAM, system RAM, frame count and workflow settings. During sampling, the queue combines live step speed with the time previous runs took to finish after sampling. When paused or blocked by an unknown finish time, waiting jobs show their estimated render duration if available.
+
+For new clip lengths the queue scales nearby timings at the same resolution. With no matching history, six-step H3 INT8 swaps can use warm GPU benchmarks (RTX 3060 12 GiB at 480 or 736 px, RTX 4090 24 GiB at 480 px). The 56-frame 480 px runs with the v0.1 LoRA and NVFP4 encoder took 214 seconds locally and 312 seconds on the rented 4090. These timings reflect those hosts, including model loading and offloading. Cold starts and shared machines can take longer. Other setups learn from completed jobs. Until then, live stage estimates appear when step data is available.
+
+Use one backend process per output directory. The queue stores job metadata and pending inputs under `backend/outputs/.jobs/`. A restart reconnects to submitted prompts. Successful swaps release their local input copies. Failed and canceled swaps retain inputs for retry. ComfyUI manages its own uploaded copies separately.
+
+## CLI examples
 
 ```bash
 python3 backend/app.py generate --prompt "Full-body photograph of a woman ..." --out character.png
@@ -106,7 +120,7 @@ portion to scale roughly with GPU throughput vs. the 3060 figures.
 | Job | Time |
 |---|---|
 | Character image (Qwen Image Turbo 768×1152) | ~24 s |
-| Swap 3 s @ 480 px, INT8 (56f) | 137 s execution |
+| Swap 3 s @ 480 px, INT8 (56f, v1.0 LoRA, INT4 encoder) | 137 s execution |
 | Swap 3 s @ 736 px, INT8 (56f) | 220 s execution (INT4) |
 | Swap 5 s @ 736 px, INT8 (107f) | 10:47 execution |
 | Swap 10.5 s @ 736 px, INT8 (243f) | 30:35 execution |
@@ -120,8 +134,7 @@ Sharp edges worth knowing (all measured):
 - Input resolution (1080p vs native 480p source) barely matters at the same
   output setting — the workflow rescales internally to 480/736. Keep the
   best-resolution source for 736 px finals.
-- Long jobs need the raised backend timeout (2 h, already in `app.py`) and
-  ComfyUI's `--max-upload-size 1024` (already in the launch commands here).
+- Large source files need ComfyUI's `--max-upload-size 1024` (already in the launch commands here).
 - Outfit fidelity varies when a segment starts mid-turn/back-view (the model
   infers clothing from ambiguous frames); frontal starts keep the reference
   outfit. Be explicit in descriptions ("no hat", item lists).

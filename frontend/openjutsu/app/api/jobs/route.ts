@@ -263,6 +263,8 @@ async function submitForm(form: FormData) {
     } else if (mode === "simple") {
       const { picture, settings } = parseSimple(form);
       const model = parseModel(form, await listModels());
+      const duration = Number(form.get("source_duration"));
+      if (Number.isFinite(duration) && duration > 0) section.sourceDuration = duration;
       submit = () => submitSimple(video, section, picture, settings, model);
     } else if (mode === "advanced") {
       const { pictures, maxQuality, settings } = parseAdvanced(form);
