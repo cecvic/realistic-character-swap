@@ -99,7 +99,7 @@ if [[ "$SKIP_MODELS" -eq 0 ]]; then
       continue
     fi
     log "downloading $folder/$file"
-    curl -fL --retry 3 -C - -o "$dest" "$url"
+    curl -fL --retry 20 --retry-all-errors --retry-delay 5 -C - -o "$dest" "$url"
   done < "$REPO_DIR/deploy/models.tsv"
 else
   log "skipping model downloads (--skip-models)"
