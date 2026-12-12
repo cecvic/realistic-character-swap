@@ -1,0 +1,13 @@
+[Unit]
+Description=Character swap backend (app.py)
+After=network.target character-swap-comfyui.service
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_DIR__/backend
+ExecStart=/usr/bin/python3 __REPO_DIR__/backend/app.py serve --port __BACKEND_PORT__ --comfy http://127.0.0.1:__COMFY_PORT__
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

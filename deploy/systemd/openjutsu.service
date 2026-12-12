@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenJutsu frontend (Next.js, wired to swap backend)
+After=network.target character-swap-swap-backend.service
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_DIR__/frontend/openjutsu
+ExecStart=__REPO_DIR__/frontend/openjutsu/node_modules/.bin/next start --hostname __BIND_FRONTEND__ --port __FRONTEND_PORT__
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

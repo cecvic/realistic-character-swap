@@ -1,0 +1,13 @@
+[Unit]
+Description=ComfyUI (character swap GPU worker)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=__COMFY_DIR__
+ExecStart=__COMFY_DIR__/venv/bin/python __COMFY_DIR__/main.py --listen 127.0.0.1 --port __COMFY_PORT__ --max-upload-size 1024 --disable-auto-launch
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,1516 @@
+{
+  "1": {
+    "inputs": {
+      "file": "your_video.mp4"
+    },
+    "class_type": "LoadVideo",
+    "_meta": {
+      "title": "Source video (24 fps)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "2": {
+    "inputs": {
+      "image": "your_photo.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Replacement photo",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "79": {
+    "inputs": {
+      "filename_prefix": "Realistic Character Swap/swap",
+      "format": "auto",
+      "format.codec": "auto",
+      "codec": "auto",
+      "video": [
+        "94:78",
+        0
+      ]
+    },
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "Save swapped video",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:3": {
+    "inputs": {
+      "value": "person"
+    },
+    "class_type": "PrimitiveString",
+    "_meta": {
+      "title": "Who to replace (the biggest one is taken)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:4": {
+    "inputs": {
+      "value": ""
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Describe the new person (one line, can stay empty)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:5": {
+    "inputs": {
+      "value": "Photorealistic live-action footage. Match the direction, color and softness of the lighting in <Video 1>, including the source exposure, motion blur, depth of field and lens perspective. Keep natural skin texture, facial detail and fabric folds. Keep hair and clothing edges stable during movement. Respect the original foreground occlusion, prop contact and shadows. Use <Picture 1> only for the person."
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Realism prompt",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:6": {
+    "inputs": {
+      "value": 3
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "Requested duration",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:7": {
+    "inputs": {
+      "value": 480
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "Short side (480 / 736)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:8": {
+    "inputs": {
+      "value": 6
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "Steps",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:9": {
+    "inputs": {
+      "value": 42
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "Seed",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:10": {
+    "inputs": {
+      "value": false
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "Lip-sync to the sound (on for talking, off for music)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:11": {
+    "inputs": {
+      "value": 512
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "Motion reference size (long side)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:12": {
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "stable_diffusion",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Describer: Qwen3-VL 8B",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:13": {
+    "inputs": {
+      "expression": "(a - 1) * 0 // 3",
+      "values.a": [
+        "94:32",
+        1
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Frame 1 of 4",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:14": {
+    "inputs": {
+      "expression": "(a - 1) * 1 // 3",
+      "values.a": [
+        "94:32",
+        1
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Frame 2 of 4",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:15": {
+    "inputs": {
+      "expression": "(a - 1) * 2 // 3",
+      "values.a": [
+        "94:32",
+        1
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Frame 3 of 4",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:16": {
+    "inputs": {
+      "batch_index": [
+        "94:13",
+        1
+      ],
+      "length": 1,
+      "image": [
+        "94:39",
+        0
+      ]
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "Get Image from Batch",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:17": {
+    "inputs": {
+      "batch_index": [
+        "94:14",
+        1
+      ],
+      "length": 1,
+      "image": [
+        "94:39",
+        0
+      ]
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "Get Image from Batch",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:18": {
+    "inputs": {
+      "batch_index": [
+        "94:15",
+        1
+      ],
+      "length": 1,
+      "image": [
+        "94:39",
+        0
+      ]
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "Get Image from Batch",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:19": {
+    "inputs": {
+      "expression": "a - 1",
+      "values.a": [
+        "94:32",
+        1
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Frame 4 of 4",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:20": {
+    "inputs": {
+      "unet_name": "Minimax-h3_Singularity_ref2va_v2_pruned_int8.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "H3 model",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:21": {
+    "inputs": {
+      "lora_name": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+      "strength_model": 1,
+      "model": [
+        "94:20",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "ref2v turbo LoRA",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:22": {
+    "inputs": {
+      "attention": "comfy kitchen attention",
+      "model": [
+        "94:21",
+        0
+      ]
+    },
+    "class_type": "ModelAttentionBackend",
+    "_meta": {
+      "title": "Comfy Kitchen attention",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:23": {
+    "inputs": {
+      "shift_video": 12,
+      "shift_audio": 2,
+      "model": [
+        "94:22",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3SigmaShift",
+    "_meta": {
+      "title": "Sigma shift",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:24": {
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "H3 text encoder",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:25": {
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Video VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:26": {
+    "inputs": {
+      "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Audio VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:27": {
+    "inputs": {
+      "ckpt_name": "sam3.1_multiplex_fp16.safetensors"
+    },
+    "class_type": "CheckpointLoaderSimple",
+    "_meta": {
+      "title": "SAM 3.1",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:30": {
+    "inputs": {
+      "video": [
+        "94:95",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "Split video",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:31": {
+    "inputs": {
+      "image": [
+        "94:30",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "Clip size",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:32": {
+    "inputs": {
+      "expression": "(min(a if b <= 0 else min(a, round(b * 24)), 362) - 5) // 17 * 17 + 5",
+      "values.a": [
+        "94:31",
+        2
+      ],
+      "values.b": [
+        "94:6",
+        0
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Frames (H3 wants 17k + 5)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:33": {
+    "inputs": {
+      "expression": "max(32, round(a * c / min(a, b) / 32) * 32)",
+      "values.a": [
+        "94:31",
+        0
+      ],
+      "values.b": [
+        "94:31",
+        1
+      ],
+      "values.c": [
+        "94:7",
+        0
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Width",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:34": {
+    "inputs": {
+      "expression": "max(32, round(b * c / min(a, b) / 32) * 32)",
+      "values.a": [
+        "94:31",
+        0
+      ],
+      "values.b": [
+        "94:31",
+        1
+      ],
+      "values.c": [
+        "94:7",
+        0
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Height",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:35": {
+    "inputs": {
+      "expression": "round(max(a, b) * 0.04)",
+      "values.a": [
+        "94:33",
+        1
+      ],
+      "values.b": [
+        "94:34",
+        1
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Mask grow (4% of the long side)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:36": {
+    "inputs": {
+      "expression": "a / 24",
+      "values.a": [
+        "94:32",
+        1
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Length in seconds",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:37": {
+    "inputs": {
+      "batch_index": 0,
+      "length": [
+        "94:32",
+        1
+      ],
+      "image": [
+        "94:30",
+        0
+      ]
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "Frames used",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:38": {
+    "inputs": {
+      "upscale_method": "area",
+      "width": [
+        "94:33",
+        1
+      ],
+      "height": [
+        "94:34",
+        1
+      ],
+      "crop": "center",
+      "image": [
+        "94:37",
+        0
+      ]
+    },
+    "class_type": "ImageScale",
+    "_meta": {
+      "title": "Frames at output size",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:39": {
+    "inputs": {
+      "upscale_method": "area",
+      "largest_size": 1008,
+      "image": [
+        "94:37",
+        0
+      ]
+    },
+    "class_type": "ImageScaleToMaxDimension",
+    "_meta": {
+      "title": "Frames for SAM (its own 1008 px)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:40": {
+    "inputs": {
+      "upscale_method": "area",
+      "largest_size": [
+        "94:11",
+        0
+      ],
+      "image": [
+        "94:37",
+        0
+      ]
+    },
+    "class_type": "ImageScaleToMaxDimension",
+    "_meta": {
+      "title": "Frames for the motion reference",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:41": {
+    "inputs": {
+      "text": [
+        "94:3",
+        0
+      ],
+      "clip": [
+        "94:27",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "SAM: who",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:42": {
+    "inputs": {
+      "text": "face",
+      "clip": [
+        "94:27",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "SAM: faces",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:43": {
+    "inputs": {
+      "detection_threshold": 0.35,
+      "max_objects": 0,
+      "detect_interval": 1,
+      "images": [
+        "94:39",
+        0
+      ],
+      "model": [
+        "94:27",
+        0
+      ],
+      "conditioning": [
+        "94:41",
+        0
+      ]
+    },
+    "class_type": "SAM3_VideoTrack",
+    "_meta": {
+      "title": "Track the person",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:44": {
+    "inputs": {
+      "detection_threshold": 0.2,
+      "max_objects": 0,
+      "detect_interval": 1,
+      "images": [
+        "94:39",
+        0
+      ],
+      "model": [
+        "94:27",
+        0
+      ],
+      "conditioning": [
+        "94:42",
+        0
+      ]
+    },
+    "class_type": "SAM3_VideoTrack",
+    "_meta": {
+      "title": "Track faces",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:45": {
+    "inputs": {
+      "headroom": 0.1,
+      "hold_frames": 2,
+      "max_people": 1,
+      "track_data": [
+        "94:43",
+        0
+      ]
+    },
+    "class_type": "H3PeopleMask",
+    "_meta": {
+      "title": "Biggest person (+ headroom)",
+      "aux_id": "D3voz/comfyui-h3-oneclick-swap",
+      "ver": "e44a56e92920000e675d14be484aea0d7498d63e"
+    }
+  },
+  "94:46": {
+    "inputs": {
+      "headroom": 0,
+      "hold_frames": 1,
+      "max_people": 1,
+      "track_data": [
+        "94:43",
+        0
+      ]
+    },
+    "class_type": "H3PeopleMask",
+    "_meta": {
+      "title": "Biggest person, tight",
+      "aux_id": "D3voz/comfyui-h3-oneclick-swap",
+      "ver": "e44a56e92920000e675d14be484aea0d7498d63e"
+    }
+  },
+  "94:47": {
+    "inputs": {
+      "headroom": 0,
+      "hold_frames": 0,
+      "max_people": 0,
+      "track_data": [
+        "94:44",
+        0
+      ]
+    },
+    "class_type": "H3PeopleMask",
+    "_meta": {
+      "title": "Faces",
+      "aux_id": "D3voz/comfyui-h3-oneclick-swap",
+      "ver": "e44a56e92920000e675d14be484aea0d7498d63e"
+    }
+  },
+  "94:48": {
+    "inputs": {
+      "blur": 0.04,
+      "neutral_background": false,
+      "face_blur": 0.05,
+      "images": [
+        "94:40",
+        0
+      ],
+      "mask": [
+        "94:46",
+        0
+      ],
+      "size": [
+        "94:46",
+        1
+      ],
+      "faces": [
+        "94:47",
+        0
+      ],
+      "face_size": [
+        "94:47",
+        1
+      ]
+    },
+    "class_type": "H3GreyMannequins",
+    "_meta": {
+      "title": "Grey figure (motion reference)",
+      "aux_id": "D3voz/comfyui-h3-oneclick-swap",
+      "ver": "e44a56e92920000e675d14be484aea0d7498d63e"
+    }
+  },
+  "94:50": {
+    "inputs": {
+      "start_index": 0,
+      "duration": [
+        "94:36",
+        0
+      ],
+      "audio": [
+        "94:30",
+        1
+      ]
+    },
+    "class_type": "TrimAudioDuration",
+    "_meta": {
+      "title": "Sound cut to the clip",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:51": {
+    "inputs": {
+      "value": 0
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "Int",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:52": {
+    "inputs": {
+      "value": -100
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "Int",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:53": {
+    "inputs": {
+      "switch": [
+        "94:10",
+        0
+      ],
+      "on_false": [
+        "94:52",
+        0
+      ],
+      "on_true": [
+        "94:51",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "Sound H3 hears",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:54": {
+    "inputs": {
+      "volume": [
+        "94:53",
+        0
+      ],
+      "audio": [
+        "94:50",
+        0
+      ]
+    },
+    "class_type": "AudioAdjustVolume",
+    "_meta": {
+      "title": "H3 sound",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:55": {
+    "inputs": {
+      "value": "The visible person lip-syncs any vocals in <Audio 1> where the source person sings or speaks; the soundtrack itself is unchanged. "
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Text (Multiline)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:56": {
+    "inputs": {
+      "value": "The replacement follows the mouth movement and expressions visible in <Video 1>. Use the source performance for the timing of those movements. "
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Text (Multiline)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:57": {
+    "inputs": {
+      "switch": [
+        "94:10",
+        0
+      ],
+      "on_false": [
+        "94:56",
+        0
+      ],
+      "on_true": [
+        "94:55",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "Lip-sync line",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:58": {
+    "inputs": {
+      "value": "subject_definitions:\n<Subject 1> is the person from <Picture 1>. "
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Text (Multiline)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:59": {
+    "inputs": {
+      "value": "They replace the main person in <Video 1>, in every shot where that person appears. Their face, hair, body and clothing all come from <Picture 1>.\n<Subject 2> is the setting, props and lighting in <Video 1>.\n<Video 1> is the source footage being edited, in which the person to replace is shown as a smooth grey figure. It supplies the exact camera framing, camera movement, performance timing, body poses and interactions. The grey figure supplies movement only; face, hair, skin and clothing come from <Picture 1>.\n<Audio 1> is the synchronized original soundtrack supplied with <Video 1>, reused unchanged as the complete final soundtrack.\n\nsummary:\n[video editing + reference generation + audio reuse] The target video is an edited version of <Video 1>. <Subject 1> takes the place of the main person. Identity and complete outfit come from <Picture 1>. The source performance, camera, setting, props and soundtrack retain their timing and layout.\n\nretention_analysis:\n<Subject 1> (all shots): fully_preserved - the referenced facial identity, hair, skin tone and complete outfit remain consistent while poses and mouth movements follow the main person.\n<Subject 2> (setting and props): fully_preserved - the location, props and lighting retain their source appearance and position.\n<Video 1> (edited source): partially_preserved - the replaced person's identity and outfit change; camera movement, shot composition, actions, interaction and timing are retained.\n<Audio 1>: fully_copy - the original synchronized soundtrack is the complete final audio, without additional generated vocals or sound effects.\n\ndetailed_description:\n"
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Text (Multiline)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:60": {
+    "inputs": {
+      "value": "\n<Subject 1> performs every action of the main person: the same gestures, steps, gaze, expressions and mouth shapes at the same moments.\nThroughout, the main person is always the person in <Picture 1>, regardless of screen position or size. Their outfit replaces the original clothing completely; no face, hair, skin, costume, fabric pattern or accessory of the main person remains. "
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Text (Multiline)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:61": {
+    "inputs": {
+      "value": "Continue the original camera movement and performance through the last frame without adding transitions or changing speed."
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Text (Multiline)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:62": {
+    "inputs": {
+      "string_a": [
+        "94:58",
+        0
+      ],
+      "string_b": [
+        "94:4",
+        0
+      ],
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:63": {
+    "inputs": {
+      "string_a": [
+        "94:62",
+        0
+      ],
+      "string_b": " ",
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:64": {
+    "inputs": {
+      "string_a": [
+        "94:63",
+        0
+      ],
+      "string_b": [
+        "94:59",
+        0
+      ],
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:65": {
+    "inputs": {
+      "string_a": [
+        "94:64",
+        0
+      ],
+      "string_b": [
+        "94:5",
+        0
+      ],
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:66": {
+    "inputs": {
+      "string_a": [
+        "94:91",
+        0
+      ],
+      "string_b": [
+        "94:60",
+        0
+      ],
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:67": {
+    "inputs": {
+      "string_a": [
+        "94:66",
+        0
+      ],
+      "string_b": [
+        "94:57",
+        0
+      ],
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:68": {
+    "inputs": {
+      "string_a": [
+        "94:67",
+        0
+      ],
+      "string_b": [
+        "94:61",
+        0
+      ],
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:70": {
+    "inputs": {
+      "grow": [
+        "94:35",
+        1
+      ],
+      "keep_audio": true,
+      "megapixels": 0,
+      "vae": [
+        "94:25",
+        0
+      ],
+      "images": [
+        "94:38",
+        0
+      ],
+      "mask": [
+        "94:45",
+        0
+      ],
+      "audio_vae": [
+        "94:26",
+        0
+      ],
+      "audio": [
+        "94:54",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3FantasticVideoEditLatent",
+    "_meta": {
+      "title": "Source + mask + sound",
+      "cnr_id": "fantastic-minimax-h3-prompt-builder",
+      "ver": "22e719fe89336c628383363182a4da3cb58d4f9b"
+    }
+  },
+  "94:71": {
+    "inputs": {
+      "prompt": [
+        "94:68",
+        0
+      ],
+      "width": [
+        "94:70",
+        1
+      ],
+      "height": [
+        "94:70",
+        2
+      ],
+      "length": [
+        "94:70",
+        3
+      ],
+      "ref_image_size": "match",
+      "clip": [
+        "94:24",
+        0
+      ],
+      "vae": [
+        "94:25",
+        0
+      ],
+      "audio_vae": [
+        "94:26",
+        0
+      ],
+      "ref_images.ref_image_0": [
+        "2",
+        0
+      ],
+      "ref_videos.ref_video_0": [
+        "94:48",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_0": [
+        "94:54",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3ReferenceToVideo",
+    "_meta": {
+      "title": "Photo + grey figure + prompt",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:72": {
+    "inputs": {
+      "noise_seed": [
+        "94:9",
+        0
+      ]
+    },
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": "Seed",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:73": {
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "Sampler",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:74": {
+    "inputs": {
+      "scheduler": "simple",
+      "steps": [
+        "94:8",
+        0
+      ],
+      "denoise": 1,
+      "model": [
+        "94:23",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "Schedule",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:75": {
+    "inputs": {
+      "model": [
+        "94:23",
+        0
+      ],
+      "conditioning": [
+        "94:71",
+        0
+      ]
+    },
+    "class_type": "BasicGuider",
+    "_meta": {
+      "title": "Guider",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:76": {
+    "inputs": {
+      "noise": [
+        "94:72",
+        0
+      ],
+      "guider": [
+        "94:75",
+        0
+      ],
+      "sampler": [
+        "94:73",
+        0
+      ],
+      "sigmas": [
+        "94:74",
+        0
+      ],
+      "latent_image": [
+        "94:70",
+        0
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": "Sample",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:77": {
+    "inputs": {
+      "samples": [
+        "94:76",
+        0
+      ],
+      "vae": [
+        "94:25",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "Decode",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:78": {
+    "inputs": {
+      "fps": 24,
+      "bit_depth": "auto",
+      "color_space": "sRGB",
+      "chroma_subsampling": "none",
+      "codec": "none",
+      "images": [
+        "94:77",
+        0
+      ],
+      "audio": [
+        "94:50",
+        0
+      ]
+    },
+    "class_type": "CreateVideo",
+    "_meta": {
+      "title": "Video + original sound",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:80": {
+    "inputs": {
+      "batch_index": [
+        "94:19",
+        1
+      ],
+      "length": 1,
+      "image": [
+        "94:39",
+        0
+      ]
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "Get Image from Batch",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:81": {
+    "inputs": {
+      "images.image0": [
+        "94:16",
+        0
+      ],
+      "images.image1": [
+        "94:17",
+        0
+      ],
+      "images.image2": [
+        "94:18",
+        0
+      ],
+      "images.image3": [
+        "94:80",
+        0
+      ]
+    },
+    "class_type": "BatchImagesNode",
+    "_meta": {
+      "title": "Four frames",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:82": {
+    "inputs": {
+      "upscale_method": "area",
+      "largest_size": 640,
+      "image": [
+        "94:81",
+        0
+      ]
+    },
+    "class_type": "ImageScaleToMaxDimension",
+    "_meta": {
+      "title": "Shrink for the describer",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:83": {
+    "inputs": {
+      "value": "These four frames are from one video, in time order. The main person is: "
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Text (Multiline)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:84": {
+    "inputs": {
+      "value": ". In two or three sentences describe the shot for a video prompt: first the framing (wide full-body, medium or close-up shot, and how big the person is in the frame), then where the main person is on screen, then what they do with their body and hands, including anything they hold. Call the main person <Subject 1>, with they/them. Never mention gender, age, hair, skin, clothing, glasses, hats or accessories. Output only the sentences."
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Text (Multiline)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:85": {
+    "inputs": {
+      "string_a": [
+        "94:83",
+        0
+      ],
+      "string_b": [
+        "94:3",
+        0
+      ],
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:86": {
+    "inputs": {
+      "string_a": [
+        "94:85",
+        0
+      ],
+      "string_b": [
+        "94:84",
+        0
+      ],
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:87": {
+    "inputs": {
+      "prompt": [
+        "94:86",
+        0
+      ],
+      "max_length": 200,
+      "sampling_mode": "off",
+      "thinking": false,
+      "use_default_template": true,
+      "mtp": "auto",
+      "clip": [
+        "94:12",
+        0
+      ],
+      "image": [
+        "94:82",
+        0
+      ]
+    },
+    "class_type": "TextGenerate",
+    "_meta": {
+      "title": "Write the shot line",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:88": {
+    "inputs": {
+      "value": " Keep the head, neck and shoulders at a natural scale relative to the body and match the visible body extent and framing of the motion reference. Where the shot shows clothing outside <Picture 1>, use the described outfit or continue it naturally. Keep the setting and other people in their original positions."
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Text (Multiline)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:89": {
+    "inputs": {
+      "string_a": [
+        "94:65",
+        0
+      ],
+      "string_b": " ",
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:90": {
+    "inputs": {
+      "string_a": [
+        "94:89",
+        0
+      ],
+      "string_b": [
+        "94:87",
+        0
+      ],
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:91": {
+    "inputs": {
+      "string_a": [
+        "94:90",
+        0
+      ],
+      "string_b": [
+        "94:88",
+        0
+      ],
+      "delimiter": ""
+    },
+    "class_type": "StringConcatenate",
+    "_meta": {
+      "title": "Concatenate Text",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:96": {
+    "inputs": {
+      "expression": "min(a, 362 / 24) + 1 / 24 if a > 0 else 363 / 24",
+      "values.a": [
+        "94:6",
+        0
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Decode window in seconds",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "94:95": {
+    "inputs": {
+      "start_time": 0,
+      "duration": [
+        "94:96",
+        0
+      ],
+      "strict_duration": false,
+      "video": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "Video Slice",
+    "_meta": {
+      "title": "Select clip before decoding",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  }
+}

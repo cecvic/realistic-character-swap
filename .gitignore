@@ -1,0 +1,12 @@
+**/node_modules/
+**/.next/
+**/*.tsbuildinfo
+.env.local
+**/.env.local
+backend/outputs/
+__pycache__/
+*.pyc
+models/
+logs/
+*.log
+.DS_Store

@@ -1,0 +1,608 @@
+#!/usr/bin/env python3
+"""Reusable local app around the Realistic Character Swap ComfyUI workflow.
+
+No third-party dependencies (standard library only). Requires a running
+ComfyUI server (default http://127.0.0.1:8188) with:
+  - custom node packs: comfyui-h3-oneclick-swap,
+    ComfyUI-Fantastic-MiniMaxH3-PromptBuilder
+  - models listed in workflow.json / template_api.json
+
+Usage:
+  python3 app.py serve [--port 7860] [--comfy http://127.0.0.1:8188]
+  python3 app.py generate --prompt "..." --out character.png [--seed 777]
+  python3 app.py swap --video in.mp4 --image character.png --who "woman" \
+      --describe "Nowearing..." --duration 5 --short-side 736 --start 3 \
+      --out swapped.mp4
+"""
+import argparse
+import base64
+import http.client
+import json
+import mimetypes
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent
+TEMPLATE_PATH = APP_DIR / "template_api.json"
+OUTPUTS_DIR = APP_DIR / "outputs"
+DEFAULT_COMFY = "http://127.0.0.1:8188"
+
+
+# --------------------------------------------------------------------------
+# ComfyUI HTTP helpers
+# --------------------------------------------------------------------------
+
+def http_json(method, url, payload=None, timeout=60):
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(
+        url, data=data, method=method,
+        headers={"Content-Type": "application/json"} if data else {},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def http_bytes(url, timeout=120):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return r.read()
+
+
+def comfy_alive(comfy):
+    try:
+        d = http_json("GET", comfy.rstrip("/") + "/system_stats", timeout=10)
+        return True, [x.get("name", "?") for x in d.get("devices", [])]
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+
+
+def sanitize_name(name, fallback):
+    base = Path(name or "").name
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._") or fallback
+    return base
+
+
+def upload_to_comfy(comfy, data_bytes, filename):
+    """Multipart-upload a file into ComfyUI's input dir; returns its name."""
+    filename = sanitize_name(filename, "upload.bin")
+    boundary = "----swapapp" + uuid.uuid4().hex
+    mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    parts = []
+    parts.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n".encode()
+    )
+    parts.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; "
+        f"filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n".encode()
+        + data_bytes + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode())
+    body = b"".join(parts)
+    req = urllib.request.Request(
+        comfy.rstrip("/") + "/upload/image", data=body, method="POST",
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            resp = json.load(r)
+    except urllib.error.HTTPError as e:
+        size_mb = len(data_bytes) / 1024 / 1024
+        hint = (" This usually means the file exceeds ComfyUI's upload limit: "
+                "restart ComfyUI with a larger --max-upload-size (e.g. --max-upload-size 1024)."
+                if e.code == 413 else "")
+        raise RuntimeError(
+            f"ComfyUI rejected the upload of {filename} ({size_mb:.0f} MB) "
+            f"with HTTP {e.code}: {e.reason}.{hint}") from e
+    return resp.get("name", filename)
+
+
+def submit_prompt(comfy, api):
+    resp = http_json("POST", comfy.rstrip("/") + "/prompt", {"prompt": api}, timeout=60)
+    if resp.get("node_errors"):
+        raise RuntimeError(f"ComfyUI rejected the prompt: {json.dumps(resp['node_errors'], indent=2)[:2000]}")
+    return resp["prompt_id"]
+
+
+def wait_history(comfy, prompt_id, timeout=7200, progress=None):
+    t0 = time.time()
+    last_msg = 0
+    while True:
+        elapsed = time.time() - t0
+        if elapsed > timeout:
+            raise TimeoutError(f"Timed out after {timeout}s waiting for prompt {prompt_id}")
+        with urllib.request.urlopen(
+            comfy.rstrip("/") + "/history/" + prompt_id, timeout=30
+        ) as r:
+            rec = json.load(r).get(prompt_id)
+        if rec:
+            status = rec.get("status", {})
+            for kind, payload in status.get("messages", []):
+                if kind == "execution_error":
+                    raise RuntimeError(
+                        f"ComfyUI execution error in node {payload.get('node_id')}: "
+                        f"{payload.get('exception_message', '')[:1000]}"
+                    )
+            if status.get("status_str") == "error":
+                raise RuntimeError(f"ComfyUI prompt failed: {status.get('messages')}")
+            return rec
+        if progress and elapsed - last_msg >= 30:
+            last_msg = elapsed
+            progress(f"running… {elapsed/60:.1f} min elapsed")
+        time.sleep(5)
+
+
+def download_output(comfy, file_info, out_path):
+    qs = urllib.parse.urlencode({
+        "filename": file_info["filename"],
+        "subfolder": file_info.get("subfolder", ""),
+        "type": file_info.get("type", "output"),
+    })
+    data = http_bytes(comfy.rstrip("/") + "/view?" + qs, timeout=600)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(data)
+    return out_path
+
+
+# --------------------------------------------------------------------------
+# Core operations
+# --------------------------------------------------------------------------
+
+def patch_swap_template(video_name, image_name, who, describe, start, seconds,
+                        short_side, steps, seed, lipsync, prefix,
+                        motion=512, model=None, lora=None, lora_strength=None,
+                        text_encoder=None, video_vae=None, describer=None):
+    api = json.loads(TEMPLATE_PATH.read_text())
+    api["1"]["inputs"]["file"] = video_name
+    api["2"]["inputs"]["image"] = image_name
+    if who:
+        api["94:3"]["inputs"]["value"] = who
+    if describe:
+        api["94:4"]["inputs"]["value"] = describe
+    api["94:95"]["inputs"]["start_time"] = float(start)
+    api["94:6"]["inputs"]["value"] = float(seconds)
+    api["94:7"]["inputs"]["value"] = int(short_side)
+    api["94:8"]["inputs"]["value"] = int(steps)
+    api["94:9"]["inputs"]["value"] = int(seed)
+    api["94:10"]["inputs"]["value"] = bool(lipsync)
+    if motion and "94:11" in api:
+        api["94:11"]["inputs"]["value"] = int(motion)
+    if model:
+        api["94:20"]["inputs"]["unet_name"] = model
+    if lora:
+        api["94:21"]["inputs"]["lora_name"] = lora
+    if lora_strength is not None:
+        api["94:21"]["inputs"]["strength_model"] = float(lora_strength)
+    if text_encoder:
+        api["94:24"]["inputs"]["clip_name"] = text_encoder
+    if video_vae:
+        api["94:25"]["inputs"]["vae_name"] = video_vae
+    if describer and "94:12" in api:
+        api["94:12"]["inputs"]["clip_name"] = describer
+    api["79"]["inputs"]["filename_prefix"] = f"Realistic Character Swap/{prefix}"
+    return api
+
+
+def run_swap(comfy, video_bytes, video_name, image_bytes, image_name,
+             who="", describe="", start=0.0, seconds=3, short_side=480,
+             steps=6, seed=42, lipsync=False, prefix=None, progress=None,
+             motion=512, model=None, lora=None, lora_strength=None,
+             text_encoder=None, video_vae=None, describer=None):
+    if progress:
+        progress("uploading inputs to ComfyUI…")
+    v_name = upload_to_comfy(comfy, video_bytes, video_name)
+    i_name = upload_to_comfy(comfy, image_bytes, image_name)
+    prefix = prefix or ("app-" + uuid.uuid4().hex[:8])
+    api = patch_swap_template(v_name, i_name, who, describe, start, seconds,
+                              short_side, steps, seed, lipsync, prefix,
+                              motion=motion, model=model, lora=lora,
+                              lora_strength=lora_strength,
+                              text_encoder=text_encoder, video_vae=video_vae,
+                              describer=describer)
+    pid = submit_prompt(comfy, api)
+    if progress:
+        progress(f"submitted (prompt {pid[:8]}), generating…")
+    rec = wait_history(comfy, pid, progress=progress)
+    outputs = rec.get("outputs", {})
+    infos = []
+    for node_out in outputs.values():
+        for key in ("images", "gifs", "videos"):
+            infos += node_out.get(key, []) or []
+    # Prefer the SaveVideo output (largest / mp4)
+    infos.sort(key=lambda x: (0 if x.get("filename", "").endswith(".mp4") else 1,
+                              x.get("filename", "")))
+    if not infos:
+        raise RuntimeError("Prompt succeeded but produced no output files")
+    out_path = OUTPUTS_DIR / f"{prefix}.mp4"
+    download_output(comfy, infos[0], out_path)
+    return {"path": str(out_path), "filename": infos[0]["filename"],
+            "subfolder": infos[0].get("subfolder", "")}
+
+
+def build_generate_api(prompt_text, seed=777, width=768, height=1152):
+    return {
+        "1": {"class_type": "UNETLoader", "inputs": {
+            "unet_name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
+            "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {
+            "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+            "type": "qwen_image", "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {
+            "vae_name": "qwen_image_2.1_vae_bf16.safetensors"}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": prompt_text}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": ""}},
+        "6": {"class_type": "EmptySD3LatentImage", "inputs": {
+            "width": width, "height": height, "batch_size": 1}},
+        "7": {"class_type": "KSampler", "inputs": {
+            "seed": int(seed), "steps": 8, "cfg": 1.0, "sampler_name": "euler",
+            "scheduler": "simple", "denoise": 1.0, "model": ["1", 0],
+            "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0]}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
+        "9": {"class_type": "SaveImage", "inputs": {
+            "filename_prefix": "app_character", "images": ["8", 0]}},
+    }
+
+
+def run_generate(comfy, prompt_text, seed=777, progress=None):
+    api = build_generate_api(prompt_text, seed)
+    pid = submit_prompt(comfy, api)
+    rec = wait_history(comfy, pid, timeout=900, progress=progress)
+    img = rec["outputs"]["9"]["images"][0]
+    data = http_bytes(comfy.rstrip("/") + "/view?" + urllib.parse.urlencode(
+        {"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": "output"}))
+    out_path = OUTPUTS_DIR / sanitize_name(img["filename"], "character.png")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(data)
+    return {"path": str(out_path), "data": data,
+            "filename": sanitize_name(img["filename"], "character.png")}
+
+
+# --------------------------------------------------------------------------
+# Web jobs
+# --------------------------------------------------------------------------
+
+JOBS = {}
+JOBS_LOCK = threading.Lock()
+
+
+def start_job(kind, fn):
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {"status": "running", "message": "queued…", "kind": kind}
+    def runner():
+        def prog(m):
+            with JOBS_LOCK:
+                if job_id in JOBS:
+                    JOBS[job_id]["message"] = m
+        try:
+            result = fn(prog)
+            with JOBS_LOCK:
+                JOBS[job_id] = {"status": "done", "kind": kind, "result": result}
+        except Exception as e:  # noqa: BLE001
+            with JOBS_LOCK:
+                JOBS[job_id] = {"status": "error", "kind": kind, "error": str(e)}
+    threading.Thread(target=runner, daemon=True).start()
+    return job_id
+
+
+def read_input_bytes(payload, b64_key, name_key, path_key, fallback_name):
+    """Resolve an input (base64 upload, server-side path, or previous output)."""
+    if payload.get(b64_key):
+        return base64.b64decode(payload[b64_key]), sanitize_name(payload.get(name_key), fallback_name)
+    path = payload.get(path_key, "")
+    if path:
+        p = Path(path)
+        if p.is_file():
+            return p.read_bytes(), sanitize_name(p.name, fallback_name)
+        # Treat as a file previously saved into outputs/
+        p2 = OUTPUTS_DIR / Path(path).name
+        if p2.is_file():
+            return p2.read_bytes(), sanitize_name(p2.name, fallback_name)
+    raise ValueError(f"No file supplied for '{path_key or b64_key}'")
+
+
+# --------------------------------------------------------------------------
+# Web UI
+# --------------------------------------------------------------------------
+
+INDEX_HTML = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Realistic Character Swap</title>
+<style>
+ body{font-family:system-ui,sans-serif;max-width:860px;margin:24px auto;padding:0 16px;background:#14161a;color:#eee}
+ h1{font-size:22px} h2{font-size:17px;margin-top:28px}
+ label{display:block;margin:10px 0 4px;font-size:13px;color:#bbb}
+ input,select,textarea{width:100%;padding:8px;border-radius:6px;border:1px solid #444;background:#1e2126;color:#eee;box-sizing:border-box}
+ textarea{min-height:64px} button{background:#4f7cff;color:#fff;border:0;padding:10px 18px;border-radius:8px;cursor:pointer;margin-top:12px}
+ button:disabled{opacity:.5} .row{display:flex;gap:16px} .row>div{flex:1}
+ #status{margin-top:12px;color:#9db8ff;white-space:pre-wrap}
+ img,video{max-width:100%;margin-top:14px;border-radius:8px;background:#000}
+ .hint{font-size:12px;color:#888;margin-top:4px}
+</style></head><body>
+<h1>Realistic Character Swap</h1>
+<p class="hint">Local app wrapping your ComfyUI workflow. ComfyUI must be running (default http://127.0.0.1:8188).</p>
+
+<h2>1 · Generate character</h2>
+<label>Character prompt (full-body, head to shoes in frame works best)</label>
+<textarea id="genPrompt">Full-body photograph of a woman in her early 30s standing facing the camera, long blonde hair tied in a ponytail, wearing round glasses, a teal denim jacket over a white t-shirt, dark blue jeans and white sneakers, plain light grey studio background, soft even lighting, photorealistic, sharp focus, head to shoes fully in frame</textarea>
+<label>Seed</label><input id="genSeed" type="number" value="777">
+<button id="genBtn">Generate character</button>
+<img id="charPreview" style="display:none">
+<div class="hint" id="charName"></div>
+
+<h2>2 · Swap into video</h2>
+<label>Source video file (upload) — or path on this machine below</label>
+<input id="videoFile" type="file" accept="video/*">
+<label>…or server-side video path</label>
+<input id="videoPath" type="text" placeholder="/path/to/video.mp4">
+<label>Replacement photo (upload; overrides generated character)</label>
+<input id="imageFile" type="file" accept="image/*">
+<label>Person to replace (tracking prompt, e.g. &ldquo;woman in yellow puffer jacket&rdquo;)</label>
+<input id="who" type="text" value="woman">
+<label>Replacement appearance and outfit</label>
+<textarea id="describe">Long blonde hair tied in a ponytail, round glasses, teal denim jacket over a white t-shirt, dark blue jeans and white sneakers.</textarea>
+<div class="row">
+ <div><label>Start time (s)</label><input id="start" type="number" step="0.1" value="0"></div>
+ <div><label>Duration setting (s; 0 = rest of clip, max ~15)</label><input id="seconds" type="number" step="0.5" value="3"></div>
+ <div><label>Short side (px)</label><select id="shortSide"><option value="480">480 (fast)</option><option value="736">736 (sharper)</option></select></div>
+</div>
+<div class="row">
+ <div><label>Steps</label><input id="steps" type="number" value="6"></div>
+ <div><label>Seed</label><input id="seed" type="number" value="42"></div>
+ <div><label><input id="lipsync" type="checkbox" style="width:auto"> Match mouth to source speech</label></div>
+</div>
+<button id="swapBtn">Run swap</button>
+<div id="status"></div>
+<video id="resultVideo" controls style="display:none"></video>
+
+<script>
+const $ = id => document.getElementById(id);
+let generatedName = null;
+async function fileB64(file){
+  if(!file) return null;
+  const buf = await file.arrayBuffer();
+  let bin = ''; const bytes = new Uint8Array(buf);
+  for(let i=0;i<bytes.length;i+=0x8000){ bin += String.fromCharCode.apply(null, bytes.subarray(i,i+0x8000)); }
+  return {b64: btoa(bin), name: file.name};
+}
+async function pollJob(id, onDone){
+  while(true){
+    const r = await fetch('/api/jobs/'+id); const j = await r.json();
+    if(j.status==='done') return onDone(j.result);
+    if(j.status==='error') throw new Error(j.error);
+    $('status').textContent = j.message || 'running…';
+    await new Promise(r=>setTimeout(r,5000));
+  }
+}
+async function postJSON(path, payload){
+  const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+  const j = await r.json();
+  if(j.error) throw new Error(j.error);
+  return j;
+}
+$('genBtn').onclick = async () => {
+  $('genBtn').disabled = true; $('status').textContent = 'Generating character…';
+  try{
+    const j = await postJSON('/api/generate', {prompt: $('genPrompt').value, seed: parseInt($('genSeed').value||'777')});
+    await pollJob(j.job_id, res => {
+      generatedName = res.filename;
+      $('charPreview').src = 'data:image/png;base64,' + res.b64;
+      $('charPreview').style.display = 'block';
+      $('charName').textContent = 'Saved as: ' + res.filename;
+    });
+    $('status').textContent = 'Character ready.';
+  }catch(e){ $('status').textContent = 'Error: ' + e.message; }
+  $('genBtn').disabled = false;
+};
+$('swapBtn').onclick = async () => {
+  $('swapBtn').disabled = true; $('status').textContent = 'Uploading + submitting…';
+  try{
+    const payload = {
+      who: $('who').value, describe: $('describe').value,
+      start: parseFloat($('start').value||'0'), seconds: parseFloat($('seconds').value||'3'),
+      short_side: parseInt($('shortSide').value), steps: parseInt($('steps').value||'6'),
+      seed: parseInt($('seed').value||'42'), lipsync: $('lipsync').checked,
+      comfy: window.__COMFY || ''
+    };
+    const vf = await fileB64($('videoFile').files[0]);
+    if(vf){ payload.video_b64 = vf.b64; payload.video_name = vf.name; }
+    else payload.video_path = $('videoPath').value;
+    const imf = await fileB64($('imageFile').files[0]);
+    if(imf){ payload.image_b64 = imf.b64; payload.image_name = imf.name; }
+    else if(generatedName){ payload.image_path = generatedName; }
+    const j = await postJSON('/api/swap', payload);
+    await pollJob(j.job_id, res => {
+      const v = $('resultVideo');
+      v.src = 'data:video/mp4;base64,' + res.b64; v.style.display = 'block';
+      $('status').textContent = 'Done. Saved to: ' + res.path;
+    });
+  }catch(e){ $('status').textContent = 'Error: ' + e.message; }
+  $('swapBtn').disabled = false;
+};
+</script></body></html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    comfy = DEFAULT_COMFY
+
+    def log_message(self, fmt, *args):  # quieter logs
+        sys.stderr.write("[app] " + (fmt % args) + "\n")
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/":
+            body = INDEX_HTML.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path == "/api/health":
+            ok, info = comfy_alive(self.comfy)
+            self.send_json({"comfy_ok": ok, "comfy": self.comfy, "info": info})
+        elif parsed.path.startswith("/api/jobs/"):
+            job_id = parsed.path.split("/")[-1]
+            with JOBS_LOCK:
+                job = JOBS.get(job_id) or {"status": "error", "error": "unknown job"}
+            self.send_json(job)
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            payload = json.loads(raw.decode() or "{}")
+        except Exception:
+            return self.send_json({"error": "invalid JSON body"}, 400)
+        comfy = (payload.get("comfy") or self.comfy).rstrip("/")
+        if parsed.path == "/api/generate":
+            prompt_text = (payload.get("prompt") or "").strip()
+            if not prompt_text:
+                return self.send_json({"error": "prompt is required"}, 400)
+            seed = int(payload.get("seed", 777))
+            def fn(prog):
+                res = run_generate(comfy, prompt_text, seed, progress=prog)
+                data = Path(res["path"]).read_bytes()
+                return {"filename": res["filename"], "path": res["path"],
+                        "b64": base64.b64encode(data).decode()}
+            return self.send_json({"job_id": start_job("generate", fn)})
+        if parsed.path == "/api/swap":
+            def fn(prog):
+                vb, vn = read_input_bytes(payload, "video_b64", "video_name", "video_path", "video.mp4")
+                ib, iname = read_input_bytes(payload, "image_b64", "image_name", "image_path", "character.png")
+                res = run_swap(
+                    comfy, vb, vn, ib, iname,
+                    who=payload.get("who", "woman"), describe=payload.get("describe", ""),
+                    start=float(payload.get("start", 0)), seconds=float(payload.get("seconds", 3)),
+                    short_side=int(payload.get("short_side", 480)), steps=int(payload.get("steps", 6)),
+                    seed=int(payload.get("seed", 42)), lipsync=bool(payload.get("lipsync", False)),
+                    progress=prog,
+                    motion=int(payload.get("motion", 512)),
+                    model=payload.get("model") or None,
+                    lora=payload.get("lora") or None,
+                    lora_strength=payload.get("lora_strength"),
+                    text_encoder=payload.get("text_encoder") or None,
+                    video_vae=payload.get("video_vae") or None,
+                    describer=payload.get("describer") or None,
+                )
+                data = Path(res["path"]).read_bytes()
+                return {"path": res["path"], "filename": res["filename"],
+                        "b64": base64.b64encode(data).decode()}
+            try:
+                return self.send_json({"job_id": start_job("swap", fn)})
+            except Exception as e:  # noqa: BLE001
+                return self.send_json({"error": str(e)}, 400)
+        return self.send_json({"error": "not found"}, 404)
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--comfy", default=DEFAULT_COMFY, help="ComfyUI base URL")
+    sub = ap.add_subparsers(dest="cmd")
+
+    sp = sub.add_parser("serve", help="run the web UI")
+    sp.add_argument("--port", type=int, default=7860)
+    sp.add_argument("--host", default="127.0.0.1")
+
+    gp = sub.add_parser("generate", help="generate a character image")
+    gp.add_argument("--prompt", required=True)
+    gp.add_argument("--out", required=True)
+    gp.add_argument("--seed", type=int, default=777)
+
+    wp = sub.add_parser("swap", help="swap a character into a video")
+    wp.add_argument("--video", required=True)
+    wp.add_argument("--image", required=True)
+    wp.add_argument("--out", required=True)
+    wp.add_argument("--who", default="woman")
+    wp.add_argument("--describe", default="")
+    wp.add_argument("--start", type=float, default=0.0)
+    wp.add_argument("--duration", type=float, default=3.0)
+    wp.add_argument("--short-side", type=int, default=480, choices=[480, 736])
+    wp.add_argument("--steps", type=int, default=6)
+    wp.add_argument("--seed", type=int, default=42)
+    wp.add_argument("--lipsync", action="store_true")
+    wp.add_argument("--motion", type=int, default=512)
+    wp.add_argument("--model", default=None, help="UNET filename override")
+    wp.add_argument("--lora", default=None)
+    wp.add_argument("--lora-strength", type=float, default=None)
+    wp.add_argument("--text-encoder", default=None)
+    wp.add_argument("--video-vae", default=None)
+    wp.add_argument("--describer", default=None)
+
+    args = ap.parse_args()
+    if not args.cmd:
+        ap.print_help()
+        return 2
+
+    ok, info = comfy_alive(args.comfy)
+    if not ok:
+        print(f"ERROR: cannot reach ComfyUI at {args.comfy}: {info}", file=sys.stderr)
+        print("Start it first, e.g.: /path/to/ComfyUI/venv/bin/python "
+              "/path/to/ComfyUI/main.py --listen 127.0.0.1 --port 8188 --max-upload-size 1024", file=sys.stderr)
+        return 1
+    print(f"ComfyUI OK: {info}")
+
+    if args.cmd == "serve":
+        Handler.comfy = args.comfy
+        server = ThreadingHTTPServer((args.host, args.port), Handler)
+        print(f"Serving http://{args.host}:{args.port}  (Ctrl+C to stop)")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        return 0
+
+    if args.cmd == "generate":
+        res = run_generate(args.comfy, args.prompt, args.seed,
+                           progress=lambda m: print(m, flush=True))
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(Path(res["path"]).read_bytes())
+        print(f"character saved: {out} ({out.stat().st_size/1e6:.1f} MB)")
+        return 0
+
+    if args.cmd == "swap":
+        res = run_swap(
+            args.comfy,
+            Path(args.video).read_bytes(), Path(args.video).name,
+            Path(args.image).read_bytes(), Path(args.image).name,
+            who=args.who, describe=args.describe, start=args.start,
+            seconds=args.duration, short_side=args.short_side,
+            steps=args.steps, seed=args.seed, lipsync=args.lipsync,
+            motion=args.motion, model=args.model, lora=args.lora,
+            lora_strength=args.lora_strength, text_encoder=args.text_encoder,
+            video_vae=args.video_vae, describer=args.describer,
+            progress=lambda m: print(m, flush=True),
+        )
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(Path(res["path"]).read_bytes())
+        print(f"swapped video saved: {out} ({out.stat().st_size/1e6:.1f} MB)")
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
