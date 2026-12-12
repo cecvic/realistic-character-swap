@@ -45,7 +45,7 @@ fi
 if command -v apt-get >/dev/null 2>&1; then
   log "installing OS packages"
   $SUDO apt-get update -y
-  $SUDO apt-get install -y git curl ffmpeg python3 python3-venv python3-pip build-essential libgl1 || true
+  $SUDO apt-get install -y git curl ffmpeg aria2 python3 python3-venv python3-pip build-essential libgl1 || true
 fi
 
 if ! command -v node >/dev/null 2>&1 || [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 22 ]]; then
@@ -99,7 +99,14 @@ if [[ "$SKIP_MODELS" -eq 0 ]]; then
       continue
     fi
     log "downloading $folder/$file"
-    curl -fL --retry 20 --retry-all-errors --retry-delay 5 -C - -o "$dest" "$url"
+    # aria2 with 16 connections first: HF CDN throttles single connections hard
+    # on some hosts (observed ~1 MB/s curl vs ~260 MB/s aria2 on the same VM).
+    if command -v aria2c >/dev/null 2>&1; then
+      aria2c -c -x16 -s16 -k1M --file-allocation=none --retry-wait=5 --max-tries=10 \
+        --dir="$MODELS_DIR/$folder" --out="$file" "$url"
+    else
+      curl -fL --retry 20 --retry-all-errors --retry-delay 5 -C - -o "$dest" "$url"
+    fi
   done < "$REPO_DIR/deploy/models.tsv"
 else
   log "skipping model downloads (--skip-models)"
