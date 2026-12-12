@@ -5,6 +5,7 @@ After=network.target character-swap-comfyui.service
 [Service]
 Type=simple
 WorkingDirectory=__REPO_DIR__/backend
+Environment="SWAP_COMFY_INPUT_DIR=__COMFY_DIR__/input"
 ExecStart=__COMFY_DIR__/venv/bin/python __REPO_DIR__/backend/app.py --comfy http://127.0.0.1:__COMFY_PORT__ serve --port __BACKEND_PORT__
 Restart=on-failure
 RestartSec=5

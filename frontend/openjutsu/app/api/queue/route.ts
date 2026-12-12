@@ -16,8 +16,8 @@ export async function POST(request: Request) {
   if (denied) return denied;
   if (!swapBackendEnabled()) return Response.json({ error: "Swap queue disabled." }, { status: 404 });
   const body = await request.json().catch(() => null);
-  if (!body || !["pause", "resume", "first", "cancel", "retry"].includes(body.action) ||
-      (!["pause", "resume"].includes(body.action) && !/^[0-9a-f]{12}$/.test(body.id))) {
+  if (!body || !["group", "pause", "resume", "first", "cancel", "retry"].includes(body.action) ||
+      (!["group", "pause", "resume"].includes(body.action) && !/^[0-9a-f]{12}$/.test(body.id))) {
     return Response.json({ error: "Invalid queue action." }, { status: 400 });
   }
   return swapQueue({ action: body.action, id: body.id });

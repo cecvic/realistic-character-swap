@@ -10,6 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import websocket
 
+from performance import STAGES, breakdown, end_stage, input_name
 from estimates import estimate, timing_key
 
 
@@ -21,7 +22,7 @@ class Canceled(Exception):
     pass
 
 
-def watch_prompt(comfy, prompt_id, graph, update, stop, ready):
+def watch_prompt(comfy, prompt_id, graph, update, stop, ready, cached):
     url = urlsplit(comfy)
     endpoint = urlunsplit(("wss" if url.scheme == "https" else "ws", url.netloc,
                            url.path.rstrip("/") + "/ws", "clientId=" + prompt_id, ""))
@@ -41,7 +42,13 @@ def watch_prompt(comfy, prompt_id, graph, update, stop, ready):
                         continue
                     event = json.loads(raw)
                     data = event.get("data", {})
-                    if data.get("prompt_id") != prompt_id or event.get("type") not in ("executing", "progress"):
+                    if data.get("prompt_id") != prompt_id:
+                        continue
+                    if event.get("type") == "execution_cached":
+                        cached(data.get("nodes", []))
+                    if event.get("type") == "executing" and data.get("node") is None:
+                        update(None, "Retrieving result", None, None)
+                    if event.get("type") not in ("executing", "progress"):
                         continue
                     node = str(data.get("node"))
                     if node not in graph:
@@ -96,11 +103,12 @@ class SwapQueue:
         try:
             for name, data in (("video", video), ("photo", photo)):
                 (folder / name).write_bytes(data)
+            source_key = input_name(video, settings["video_name"])
             with self.condition:
                 now = time.time()
                 job = dict(id=job_id, kind="swap", created=now, priority=now, status="queued",
                            settings=settings, comfy=comfy, inputs=job_id, source_duration=source_duration,
-                           hardware=hardware)
+                           hardware=hardware, source_key=source_key)
                 self._save(job)
                 self.jobs[job_id] = job
                 self.condition.notify()
@@ -138,7 +146,9 @@ class SwapQueue:
             except Exception as error:
                 outcome = dict(status="error", error=str(error))
             with self.condition:
-                job.update(outcome, finished=time.time())
+                finished = time.time()
+                end_stage(job, finished)
+                job.update(outcome, finished=finished)
                 self._save(job)
             if outcome["status"] == "done" and job.get("inputs"):
                 folder = self.folder / job["inputs"]
@@ -162,12 +172,18 @@ class SwapQueue:
             job.update(prompt_id=prompt_id, prefix=prefix, message="Waiting for ComfyUI")
             self._save(job)
 
+    def cached(self, job, nodes):
+        with self.condition:
+            if job["status"] == "running":
+                job["cached"] = sorted(set(STAGES).intersection(nodes))
+
     def progress(self, job, node, title, value, total):
         with self.condition:
             if job["status"] != "running":
                 return
             now = time.time()
             if node != job.get("node") or (value is not None and value < (job.get("step") or 0)):
+                end_stage(job, now)
                 job.update(node=node, stage_started=now)
             job.update(message=title, step=value, steps=total, updated=now)
             if node == "94:76" and total and value == total:
@@ -175,6 +191,19 @@ class SwapQueue:
 
     def control(self, action, job_id=None):
         with self.condition:
+            if action == "group":
+                # Stable groups, keeping each source's first appearance and clip order.
+                waiting = self._waiting()
+                groups = {}
+                for item in waiting:
+                    key = (item["comfy"], item.get("source_key", item["id"]))
+                    groups.setdefault(key, []).append(item)
+                ordered = [item for group in groups.values() for item in group]
+                for job, priority in zip(ordered, [item["priority"] for item in waiting]):
+                    job["priority"] = priority
+                    self._save(job)
+                self.condition.notify()
+                return
             if action in ("pause", "resume"):
                 marker = self.folder / "paused"
                 if action == "pause":
@@ -193,7 +222,7 @@ class SwapQueue:
             elif action == "cancel" and status == "queued":
                 job.update(status="canceled", finished=time.time())
             elif action == "retry" and status in ("error", "canceled") and job.get("inputs"):
-                for key in ("prompt_id", "prefix", "error", "started", "finished", "node",
+                for key in ("stage_times", "cached", "prompt_id", "prefix", "error", "started", "finished", "node",
                             "updated", "step", "steps", "stage_started", "message", "cancel_requested", "sample_end"):
                     job.pop(key, None)
                 job.update(status="queued", priority=time.time())
@@ -211,7 +240,7 @@ class SwapQueue:
         settings = job.get("settings", {})
         item = {k: job[k] for k in ("id", "status", "created", "started", "finished", "message",
                                      "step", "steps", "updated", "error", "hardware") if k in job}
-        item.update(position=position, name=settings.get("video_name", "Swap"),
+        item.update(stages=breakdown(job, time.time()), position=position, name=settings.get("video_name", "Swap"),
                     photo=settings.get("image_name"), short_side=settings.get("short_side"),
                     seconds=settings.get("seconds"), start=settings.get("start"),
                     can_retry=bool(job.get("inputs")) and job["status"] in ("error", "canceled"),

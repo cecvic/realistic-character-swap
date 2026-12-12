@@ -23,11 +23,17 @@ type Swap = {
   estimated_seconds?: number;
   eta?: number;
   stage_eta?: number;
+  stages?: { name: string; seconds: number; cached: boolean }[];
   can_cancel: boolean;
   can_retry: boolean;
 };
 
-type Snapshot = { paused: boolean; jobs: Swap[]; now: number };
+type Host = {
+  gpus: { name: string; load: string; temp: string; used: string; total: string; thermal: boolean }[];
+  ram?: [number, number];
+  swap?: [number, number];
+};
+type Snapshot = { host?: Host; paused: boolean; jobs: Swap[]; now: number };
 const labels = { queued: "Waiting", running: "Running", done: "Completed", error: "Failed", canceled: "Canceled" };
 
 function duration(seconds: number) {
@@ -43,6 +49,22 @@ function finishTime(eta: number, now: number) {
     ...(today ? {} : { month: "short", day: "numeric" }),
     hour: "2-digit", minute: "2-digit",
   });
+}
+
+function HostStats({ host }: { host: Host }) {
+  if (!host.gpus.length && !host.ram && !host.swap) return null;
+  return (
+    <div className="queue-host">
+      <strong>Backend host</strong>
+      {host.gpus.map((gpu, index) => (
+        <span key={index}>{gpu.name} · {gpu.load}% load · {gpu.temp}°C · {gpu.used}/{gpu.total} MiB VRAM
+          {gpu.thermal && <strong className="error"> · Thermal throttling</strong>}
+        </span>
+      ))}
+      {host.ram && <span>RAM {host.ram.join("/")} GiB</span>}
+      {host.swap && <span>Swap {host.swap.join("/")} GiB</span>}
+    </div>
+  );
 }
 
 function Timing({ job, now }: { job: Swap; now: number }) {
@@ -69,6 +91,14 @@ function Timing({ job, now }: { job: Swap; now: number }) {
         ) : (
           <small>{job.hardware ? "ETA pending timing data" : "ETA unavailable · Hardware unknown"}</small>
         )
+      )}
+      {!!job.stages?.length && (
+        <details className="queue-stages">
+          <summary>Stage timings · {job.stages.filter(stage => stage.cached).length} cached</summary>
+          {job.stages.map(stage => (
+            <div key={stage.name}><span>{stage.name}</span><strong>{stage.cached ? "Reused" : duration(stage.seconds)}</strong></div>
+          ))}
+        </details>
       )}
       {job.error && <span className="error">{job.error}</span>}
     </div>
@@ -125,7 +155,7 @@ export function SwapQueue({ onOpen, refresh, onAvailable }: {
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Could not update the queue.");
       revision.current++;
-      setData(body);
+      setData(previous => ({ ...body, host: previous?.host }));
       if (action === "retry") setRecent(false);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not update the queue.");
@@ -146,10 +176,16 @@ export function SwapQueue({ onOpen, refresh, onAvailable }: {
           <button className={!recent ? "on" : ""} aria-pressed={!recent} onClick={() => setRecent(false)}>Active</button>
           <button className={recent ? "on" : ""} aria-pressed={recent} onClick={() => setRecent(true)}>Recent ({finished.length})</button>
         </div>
+        {!recent && pending.filter(job => job.status === "queued").length > 1 && (
+          <button className="secondary" disabled={busy} title="Move waiting swaps with identical source videos together" onClick={() => command("group")}>
+            Group by video
+          </button>
+        )}
         <button className="secondary" disabled={busy} onClick={() => command(data.paused ? "resume" : "pause")}>
           {data.paused ? "Resume queue" : "Pause queue"}
         </button>
       </div>
+      {data.host && !problem && <HostStats host={data.host} />}
       {data.paused && <span role="status">Paused. The current swap can finish. Waiting jobs will stay in order.</span>}
       {(problem || actionError) && <span className="error" role="alert">{problem || actionError}</span>}
       {!(recent ? finished : pending).length && <small>{recent ? "No finished swaps yet." : "No active swaps. Add a job from Simple motion transfer."}</small>}

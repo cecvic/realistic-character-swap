@@ -23,6 +23,8 @@ import http.client
 import json
 import math
 import mimetypes
+import os
+from performance import host_metrics, input_name, local_match
 import re
 import sys
 import threading
@@ -81,25 +83,29 @@ def sanitize_name(name, fallback):
     return base
 
 
-def upload_to_comfy(comfy, data_bytes, filename):
+def upload_to_comfy(comfy, data_bytes, filename, *, reuse=False):
     """Multipart-upload a file into ComfyUI's input dir; returns its name."""
     filename = sanitize_name(filename, "upload.bin")
+    if reuse and comfy.rstrip("/") == Handler.comfy.rstrip("/") and local_match(filename):
+        return filename
     boundary = "----swapapp" + uuid.uuid4().hex
     mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     parts = []
     parts.append(
-        f"--{boundary}\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n".encode()
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\n{'false' if reuse else 'true'}\r\n".encode()
     )
     parts.append(
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; "
         f"filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n".encode()
-        + data_bytes + b"\r\n"
     )
+    parts.extend((data_bytes, b"\r\n"))
     parts.append(f"--{boundary}--\r\n".encode())
-    body = b"".join(parts)
+    # urllib streams the parts separately. Avoid materializing two more
+    # video-sized buffers while ComfyUI is competing for host memory.
     req = urllib.request.Request(
-        comfy.rstrip("/") + "/upload/image", data=body, method="POST",
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        comfy.rstrip("/") + "/upload/image", data=parts, method="POST",
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+                 "Content-Length": str(sum(map(len, parts)))},
     )
     try:
         with urllib.request.urlopen(req, timeout=600) as r:
@@ -153,6 +159,8 @@ def wait_history(comfy, prompt_id, timeout=7200, progress=None, job=None):
         if rec:
             status = rec.get("status", {})
             for kind, payload in status.get("messages", []):
+                if kind == "execution_cached" and job:
+                    SWAPS.cached(job, payload.get("nodes", []))
                 if kind == "execution_interrupted" and job:
                     raise Canceled()
                 if kind == "execution_error":
@@ -228,8 +236,12 @@ def run_swap(comfy, video_bytes, video_name, image_bytes, image_name,
              text_encoder=None, video_vae=None, describer=None, job=None):
     if progress:
         progress("uploading inputs to ComfyUI…")
-    v_name = upload_to_comfy(comfy, video_bytes, video_name)
-    i_name = upload_to_comfy(comfy, image_bytes, image_name)
+    reuse = job is not None and os.getenv("SWAP_REUSE_INPUTS", "1") != "0"
+    if reuse:
+        video_name = input_name(video_bytes, video_name)
+        image_name = input_name(image_bytes, image_name)
+    v_name = upload_to_comfy(comfy, video_bytes, video_name, reuse=reuse)
+    i_name = upload_to_comfy(comfy, image_bytes, image_name, reuse=reuse)
     del video_bytes, image_bytes
     prefix = prefix or ("app-" + uuid.uuid4().hex[:8])
     api = patch_swap_template(v_name, i_name, who, describe, start, seconds,
@@ -322,7 +334,7 @@ def monitor_swap(job, graph, prefix):
         SWAPS.progress(job, node, title, step, steps)
 
     watcher = threading.Thread(target=watch_prompt, daemon=True,
-                               args=(comfy, pid, graph, update, stop, ready))
+                               args=(comfy, pid, graph, update, stop, ready, lambda nodes: SWAPS.cached(job, nodes)))
     watcher.start()
     try:
         if not resume:
@@ -561,7 +573,7 @@ class Handler(BaseHTTPRequestHandler):
             ok, info = comfy_alive(self.comfy)
             self.send_json({"comfy_ok": ok, "comfy": self.comfy, "info": info})
         elif parsed.path == "/api/queue":
-            self.send_json(SWAPS.snapshot())
+            self.send_json({**SWAPS.snapshot(), "host": host_metrics()})
         elif parsed.path.startswith("/api/jobs/"):
             job_id = parsed.path.split("/")[-1]
             metadata_only = urllib.parse.parse_qs(parsed.query).get("metadata") == ["1"]

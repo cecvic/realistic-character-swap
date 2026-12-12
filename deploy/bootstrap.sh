@@ -150,7 +150,7 @@ elif [[ "$START_SERVICES" -eq 1 ]]; then
     --port "$COMFY_PORT" --max-upload-size 1024 --disable-auto-launch \
     >>"$INSTALL_ROOT/logs/comfyui.log" 2>&1 &
   echo $! >"$INSTALL_ROOT/logs/comfyui.pid"
-  nohup "$COMFY_DIR/venv/bin/python" "$REPO_DIR/backend/app.py" --comfy "http://127.0.0.1:$COMFY_PORT" serve --port "$BACKEND_PORT" \
+  SWAP_COMFY_INPUT_DIR="$COMFY_DIR/input" nohup "$COMFY_DIR/venv/bin/python" "$REPO_DIR/backend/app.py" --comfy "http://127.0.0.1:$COMFY_PORT" serve --port "$BACKEND_PORT" \
     >>"$INSTALL_ROOT/logs/swap-backend.log" 2>&1 &
   echo $! >"$INSTALL_ROOT/logs/swap-backend.pid"
   (cd "$REPO_DIR/frontend/openjutsu" && nohup ./node_modules/.bin/next start \
