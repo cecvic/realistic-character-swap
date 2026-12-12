@@ -51,7 +51,10 @@ fi
 if ! command -v node >/dev/null 2>&1 || [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 22 ]]; then
   log "installing Node 22"
   curl -fsSL https://deb.nodesource.com/setup_22.x | $SUDO bash -
-  $SUDO apt-get install -y nodejs
+  for attempt in 1 2 3; do
+    $SUDO apt-get install -y nodejs && break || { log "nodejs install attempt $attempt failed, retrying"; sleep 5; }
+  done
+  command -v node >/dev/null || { echo "[bootstrap] ERROR: Node.js install failed" >&2; exit 1; }
 fi
 
 log "ComfyUI ($COMFY_REF) -> $COMFY_DIR"
@@ -62,9 +65,9 @@ else
   git clone --depth 1 --branch "$COMFY_REF" https://github.com/Comfy-Org/ComfyUI.git "$COMFY_DIR"
 fi
 python3 -m venv "$COMFY_DIR/venv"
-"$COMFY_DIR/venv/bin/pip" install -U pip
-"$COMFY_DIR/venv/bin/pip" install -r "$COMFY_DIR/requirements.txt"
-"$COMFY_DIR/venv/bin/pip" install av
+"$COMFY_DIR/venv/bin/pip" install --retries 10 --timeout 120 -U pip
+"$COMFY_DIR/venv/bin/pip" install --retries 10 --timeout 120 -r "$COMFY_DIR/requirements.txt"
+"$COMFY_DIR/venv/bin/pip" install --retries 10 --timeout 120 av
 
 for repo in \
   "https://github.com/D3voz/comfyui-h3-oneclick-swap.git" \
@@ -107,6 +110,7 @@ log "writing frontend .env.local"
 
 if [[ "$SKIP_FRONTEND_BUILD" -eq 0 ]]; then
   log "building frontend"
+  (cd "$REPO_DIR/frontend/openjutsu" && npm ci && npm run build) || \
   (cd "$REPO_DIR/frontend/openjutsu" && npm ci && npm run build)
 fi
 
