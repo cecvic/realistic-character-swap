@@ -2,7 +2,6 @@
 from contextlib import closing
 import json
 import logging
-import statistics
 import threading
 import time
 import uuid
@@ -11,6 +10,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import websocket
 
+from estimates import estimate, timing_key
+
 
 class QueueConflict(Exception):
     pass
@@ -18,16 +19,6 @@ class QueueConflict(Exception):
 
 class Canceled(Exception):
     pass
-
-
-def timing_key(job):
-    settings = job.get("settings", {})
-    seconds = settings.get("seconds") or job.get("source_duration")
-    if not seconds:
-        return None
-    # H3 renders 17k + 5 frames, capped at 362, regardless of input duration.
-    frames = (min(round(seconds * 24), 362) - 5) // 17 * 17 + 5
-    return (frames, settings["short_side"], settings["steps"], settings.get("model"))
 
 
 def watch_prompt(comfy, prompt_id, graph, update, stop, ready):
@@ -98,7 +89,7 @@ class SwapQueue:
         temp.write_text(json.dumps(job))
         temp.replace(path)
 
-    def enqueue(self, settings, comfy, video, photo, source_duration=None):
+    def enqueue(self, settings, comfy, video, photo, source_duration=None, hardware=None):
         job_id = uuid.uuid4().hex[:12]
         folder = self.folder / job_id
         folder.mkdir()
@@ -108,7 +99,8 @@ class SwapQueue:
             with self.condition:
                 now = time.time()
                 job = dict(id=job_id, kind="swap", created=now, priority=now, status="queued",
-                           settings=settings, comfy=comfy, inputs=job_id, source_duration=source_duration)
+                           settings=settings, comfy=comfy, inputs=job_id, source_duration=source_duration,
+                           hardware=hardware)
                 self._save(job)
                 self.jobs[job_id] = job
                 self.condition.notify()
@@ -157,6 +149,14 @@ class SwapQueue:
                 except OSError:
                     logging.exception("Could not clean up inputs for %s", job["id"])
 
+    def set_hardware(self, job, hardware):
+        with self.condition:
+            for item in self.jobs.values():
+                if item is job or (item["status"] == "queued" and item["comfy"] == job["comfy"]):
+                    if item.get("hardware") != hardware:
+                        item["hardware"] = hardware
+                        self._save(item)
+
     def submitted(self, job, prompt_id, prefix):
         with self.condition:
             job.update(prompt_id=prompt_id, prefix=prefix, message="Waiting for ComfyUI")
@@ -170,6 +170,8 @@ class SwapQueue:
             if node != job.get("node") or (value is not None and value < (job.get("step") or 0)):
                 job.update(node=node, stage_started=now)
             job.update(message=title, step=value, steps=total, updated=now)
+            if node == "94:76" and total and value == total:
+                job["sample_end"] = now
 
     def control(self, action, job_id=None):
         with self.condition:
@@ -192,7 +194,7 @@ class SwapQueue:
                 job.update(status="canceled", finished=time.time())
             elif action == "retry" and status in ("error", "canceled") and job.get("inputs"):
                 for key in ("prompt_id", "prefix", "error", "started", "finished", "node",
-                            "updated", "step", "steps", "stage_started", "message", "cancel_requested"):
+                            "updated", "step", "steps", "stage_started", "message", "cancel_requested", "sample_end"):
                     job.pop(key, None)
                 job.update(status="queued", priority=time.time())
             elif action == "cancel" and status == "running" and job.get("prompt_id") and not job.get("cancel_requested"):
@@ -208,7 +210,7 @@ class SwapQueue:
     def _summary(self, job, position=None):
         settings = job.get("settings", {})
         item = {k: job[k] for k in ("id", "status", "created", "started", "finished", "message",
-                                     "step", "steps", "updated", "error") if k in job}
+                                     "step", "steps", "updated", "error", "hardware") if k in job}
         item.update(position=position, name=settings.get("video_name", "Swap"),
                     photo=settings.get("image_name"), short_side=settings.get("short_side"),
                     seconds=settings.get("seconds"), start=settings.get("start"),
@@ -232,29 +234,32 @@ class SwapQueue:
             waiting = self._waiting()
             recent = sorted((j for j in self.jobs.values() if j["status"] in ("done", "error", "canceled")),
                             key=lambda j: j.get("finished", j["created"]), reverse=True)
-            durations = {}
+            history = {}
             for previous in recent:
                 if previous["status"] == "done" and "started" in previous and "finished" in previous:
                     key = timing_key(previous)
                     if key:
-                        durations.setdefault(key, []).append(previous["finished"] - previous["started"])
+                        history.setdefault(key, []).append(previous)
             rows = []
-            finish = time.time()
+            now = finish = time.time()
             for job in active + waiting:
                 position = len(rows) - len(active) + 1 if job["status"] == "queued" else None
                 row = self._summary(job, position)
-                samples = durations.get(timing_key(job), [])
-                if not samples or (position and self.paused) or finish is None:
-                    finish = None
+                prediction = estimate(job, row, history)
+                if prediction and not job.get("cancel_requested"):
+                    duration, basis = prediction
+                    row.update(estimated_seconds=duration, estimate_basis=basis)
+                    if finish is not None and not (position and self.paused):
+                        finish = (job.get("started") or finish) + duration
+                        if finish > now and finish >= row.get("stage_eta", 0):
+                            row["eta"] = finish
+                        else:
+                            finish = None
                 else:
-                    finish = (job.get("started") or finish) + statistics.median(samples[:10])
-                    if finish > time.time():
-                        row["eta"] = finish
-                    else:
-                        finish = None
+                    finish = None
                 rows.append(row)
             rows.extend(self._summary(j) for j in recent[:30])
-            return {"paused": self.paused, "jobs": rows, "now": time.time()}
+            return {"paused": self.paused, "jobs": rows, "now": now}
 
     def lookup(self, job_id):
         with self.condition:

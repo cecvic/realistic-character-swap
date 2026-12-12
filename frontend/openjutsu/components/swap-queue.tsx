@@ -18,6 +18,9 @@ type Swap = {
   seconds?: number;
   start?: number;
   short_side?: number;
+  hardware?: { name: string; vram_gib: number; ram_gib: number } | null;
+  estimate_basis?: string;
+  estimated_seconds?: number;
   eta?: number;
   stage_eta?: number;
   can_cancel: boolean;
@@ -29,7 +32,17 @@ const labels = { queued: "Waiting", running: "Running", done: "Completed", error
 
 function duration(seconds: number) {
   const value = Math.max(0, Math.round(seconds));
+  if (value >= 3600) return `${Math.floor(value / 3600)}h ${Math.floor(value / 60) % 60}m`;
   return value < 60 ? `${value}s` : `${Math.floor(value / 60)}m ${String(value % 60).padStart(2, "0")}s`;
+}
+
+function finishTime(eta: number, now: number) {
+  const finish = new Date(eta * 1000);
+  const today = finish.toDateString() === new Date(now * 1000).toDateString();
+  return finish.toLocaleString([], {
+    ...(today ? {} : { month: "short", day: "numeric" }),
+    hour: "2-digit", minute: "2-digit",
+  });
 }
 
 function Timing({ job, now }: { job: Swap; now: number }) {
@@ -45,10 +58,18 @@ function Timing({ job, now }: { job: Swap; now: number }) {
         <span>{job.message || "Preparing"}{fraction !== null && ` · ${job.step}/${job.steps} (${Math.round(fraction * 100)}%)`}</span>
         <progress aria-label="Current stage progress" max={1} value={fraction ?? undefined} />
       </>}
-      {(active || job.position) && <small>
-        {job.eta && job.eta > now ? `Estimated finish ${new Date(job.eta * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ~${duration(job.eta - now)} left`
-          : active && job.stage_eta && job.stage_eta > now ? `~${duration(job.stage_eta - now)} left in this stage` : "ETA pending timing data"}
-      </small>}
+      {(active || job.position) && (
+        job.eta && job.eta > now ? <>
+          <small>Estimated finish {finishTime(job.eta, now)} · ~{duration(job.eta - now)} left</small>
+          <small>{job.estimate_basis}</small>
+        </> : job.position && job.estimated_seconds ? (
+          <small>~{duration(job.estimated_seconds)} render · {job.estimate_basis}</small>
+        ) : active && job.stage_eta && job.stage_eta > now ? (
+          <small>~{duration(job.stage_eta - now)} left in this stage</small>
+        ) : (
+          <small>{job.hardware ? "ETA pending timing data" : "ETA unavailable · Hardware unknown"}</small>
+        )
+      )}
       {job.error && <span className="error">{job.error}</span>}
     </div>
   );
@@ -139,6 +160,9 @@ export function SwapQueue({ onOpen, refresh, onAvailable }: {
               <strong title={job.name}>{job.name}</strong>
               {job.photo && <small title={job.photo}>{job.photo}</small>}
               <small>{job.short_side && `${job.short_side}px · `}{job.start ? `from ${job.start}s · ` : ""}{job.seconds ? `${job.seconds}s · ` : ""}{job.id}</small>
+              {job.hardware && <small title={job.hardware.ram_gib ? `${job.hardware.ram_gib} GiB system RAM` : undefined}>
+                {job.hardware.name}{job.hardware.vram_gib > 0 && ` · ${job.hardware.vram_gib} GiB VRAM`}
+              </small>}
             </div>
             <Timing job={job} now={now} />
             <div className="queue-actions">

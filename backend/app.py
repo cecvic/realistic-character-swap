@@ -14,6 +14,7 @@ Usage:
       --describe "Nowearing..." --duration 5 --short-side 736 --start 3 \
       --out swapped.mp4
 """
+from estimates import hardware_profile
 from swap_queue import Canceled, QueueConflict, SwapQueue, watch_prompt
 
 import argparse
@@ -56,6 +57,14 @@ def http_json(method, url, payload=None, timeout=60):
 def http_bytes(url, timeout=120):
     with urllib.request.urlopen(url, timeout=timeout) as r:
         return r.read()
+
+
+def detect_hardware(comfy):
+    try:
+        return hardware_profile(http_json("GET", comfy.rstrip("/") + "/system_stats", timeout=3))
+    except (OSError, http.client.HTTPException, ValueError, TypeError, AttributeError):
+        # Missing telemetry must never prevent a render.
+        return None
 
 
 def comfy_alive(comfy):
@@ -337,6 +346,7 @@ def monitor_swap(job, graph, prefix):
 def execute_swap(job):
     if job.get("prompt_id"):
         return monitor_swap(job, json.loads(TEMPLATE_PATH.read_text()), job["prefix"])
+    SWAPS.set_hardware(job, detect_hardware(job["comfy"]))
     folder = JOB_DIR / job["inputs"]
     settings = job["settings"].copy()
     video_name = job["id"] + "-" + settings.pop("video_name")
@@ -598,11 +608,13 @@ class Handler(BaseHTTPRequestHandler):
                                 motion=int(payload.get("motion", 512)))
                 for key in ("model", "lora", "lora_strength", "text_encoder", "video_vae", "describer"):
                     if payload.get(key) is not None:
+                        if key != "lora_strength" and not isinstance(payload[key], str):
+                            raise ValueError(f"Invalid {key} filename.")
                         settings[key] = payload[key]
                 duration = float(payload.get("source_duration") or 0)
                 if not all(math.isfinite(v) and v >= 0 for v in (duration, settings["seconds"], settings["start"])):
                     raise ValueError("Invalid clip timing.")
-                job_id = SWAPS.enqueue(settings, comfy, video, photo, duration)
+                job_id = SWAPS.enqueue(settings, comfy, video, photo, duration, detect_hardware(comfy))
                 return self.send_json({"job_id": job_id})
             except (OSError, ValueError, TypeError) as error:
                 return self.send_json({"error": str(error)}, 400)

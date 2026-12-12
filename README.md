@@ -43,7 +43,11 @@ Use **Simple motion transfer** with `SWAP_BACKEND_URL` configured. Select a vide
 
 The queue runs one swap at a time. **Pause queue** holds waiting jobs while the current swap finishes. **Move to front** changes which swap goes next. **Cancel** targets only the selected job. **Recent** shows the last 30 finished jobs with downloads and retry controls for failed or canceled jobs.
 
-Progress comes from ComfyUI events and refreshes every two seconds. The percentage and step count refer to the current stage. A stage estimate uses its measured step rate. Estimated finish times use the median of up to ten successful runs with the same model, frame count, short side and step count. The queue shows a pending ETA when it lacks timing data.
+Progress comes from ComfyUI events and refreshes every two seconds. Percentages and step counts describe the current stage. Each job shows the primary device and VRAM reported by ComfyUI. The backend checks hardware at submission and again at dispatch.
+
+**Estimated finish** includes earlier jobs in the queue. The estimate uses the median of up to ten successful swaps on the same ComfyUI endpoint with matching GPU, VRAM, system RAM, frame count and workflow settings. During sampling, the queue combines live step speed with the time previous runs took to finish after sampling. When paused or blocked by an unknown finish time, waiting jobs show their estimated render duration if available.
+
+For new clip lengths the queue scales nearby timings at the same resolution. With no matching history, six-step H3 INT8 swaps can use warm GPU benchmarks (RTX 3060 12 GiB at 480 or 736 px, RTX 4090 24 GiB at 480 px). The 56-frame 480 px runs with the v0.1 LoRA and NVFP4 encoder took 214 seconds locally and 312 seconds on the rented 4090. These timings reflect those hosts, including model loading and offloading. Cold starts and shared machines can take longer. Other setups learn from completed jobs. Until then, live stage estimates appear when step data is available.
 
 Use one backend process per output directory. The queue stores job metadata and pending inputs under `backend/outputs/.jobs/`. A restart reconnects to submitted prompts. Successful swaps release their local input copies. Failed and canceled swaps retain inputs for retry. ComfyUI manages its own uploaded copies separately.
 
@@ -116,7 +120,7 @@ portion to scale roughly with GPU throughput vs. the 3060 figures.
 | Job | Time |
 |---|---|
 | Character image (Qwen Image Turbo 768×1152) | ~24 s |
-| Swap 3 s @ 480 px, INT8 (56f) | 137 s execution |
+| Swap 3 s @ 480 px, INT8 (56f, v1.0 LoRA, INT4 encoder) | 137 s execution |
 | Swap 3 s @ 736 px, INT8 (56f) | 220 s execution (INT4) |
 | Swap 5 s @ 736 px, INT8 (107f) | 10:47 execution |
 | Swap 10.5 s @ 736 px, INT8 (243f) | 30:35 execution |
