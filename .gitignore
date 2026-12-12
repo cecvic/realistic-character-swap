@@ -6,7 +6,7 @@
 backend/outputs/
 __pycache__/
 *.pyc
-models/
-logs/
+/models/
+/logs/
 *.log
 .DS_Store
