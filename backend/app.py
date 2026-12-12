@@ -525,13 +525,16 @@ def main():
     sp = sub.add_parser("serve", help="run the web UI")
     sp.add_argument("--port", type=int, default=7860)
     sp.add_argument("--host", default="127.0.0.1")
+    sp.add_argument("--comfy", dest="comfy_sub", default=None, help="ComfyUI base URL (overrides global)")
 
     gp = sub.add_parser("generate", help="generate a character image")
+    gp.add_argument("--comfy", dest="comfy_sub", default=None, help="ComfyUI base URL (overrides global)")
     gp.add_argument("--prompt", required=True)
     gp.add_argument("--out", required=True)
     gp.add_argument("--seed", type=int, default=777)
 
     wp = sub.add_parser("swap", help="swap a character into a video")
+    wp.add_argument("--comfy", dest="comfy_sub", default=None, help="ComfyUI base URL (overrides global)")
     wp.add_argument("--video", required=True)
     wp.add_argument("--image", required=True)
     wp.add_argument("--out", required=True)
@@ -552,17 +555,23 @@ def main():
     wp.add_argument("--describer", default=None)
 
     args = ap.parse_args()
+    if getattr(args, "comfy_sub", None):
+        args.comfy = args.comfy_sub
     if not args.cmd:
         ap.print_help()
         return 2
 
     ok, info = comfy_alive(args.comfy)
-    if not ok:
+    if not ok and args.cmd != "serve":
         print(f"ERROR: cannot reach ComfyUI at {args.comfy}: {info}", file=sys.stderr)
         print("Start it first, e.g.: /path/to/ComfyUI/venv/bin/python "
               "/path/to/ComfyUI/main.py --listen 127.0.0.1 --port 8188 --max-upload-size 1024", file=sys.stderr)
         return 1
-    print(f"ComfyUI OK: {info}")
+    if ok:
+        print(f"ComfyUI OK: {info}")
+    else:
+        # serve: keep running so /api/health reports the outage and it recovers when ComfyUI is up.
+        print(f"WARNING: ComfyUI not reachable yet at {args.comfy} ({info}); serving anyway.", file=sys.stderr)
 
     if args.cmd == "serve":
         Handler.comfy = args.comfy
