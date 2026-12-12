@@ -62,7 +62,10 @@ if [[ -d "$COMFY_DIR/.git" ]]; then
   git -C "$COMFY_DIR" fetch --depth 1 origin tag "$COMFY_REF" || true
   git -C "$COMFY_DIR" checkout "$COMFY_REF" || true
 else
-  git clone --depth 1 --branch "$COMFY_REF" https://github.com/Comfy-Org/ComfyUI.git "$COMFY_DIR"
+  for attempt in 1 2 3; do
+    git clone --depth 1 --branch "$COMFY_REF" https://github.com/Comfy-Org/ComfyUI.git "$COMFY_DIR" && break || { rm -rf "$COMFY_DIR"; log "ComfyUI clone attempt $attempt failed, retrying"; sleep 5; }
+  done
+  [[ -d "$COMFY_DIR/.git" ]] || { echo "[bootstrap] ERROR: ComfyUI clone failed" >&2; exit 1; }
 fi
 python3 -m venv "$COMFY_DIR/venv"
 "$COMFY_DIR/venv/bin/pip" install --retries 10 --timeout 120 -U pip
@@ -77,7 +80,10 @@ for repo in \
   if [[ -d "$dest/.git" ]]; then
     git -C "$dest" pull --ff-only || true
   else
-    git clone --depth 1 "$repo" "$dest"
+    for attempt in 1 2 3; do
+      git clone --depth 1 "$repo" "$dest" && break || { rm -rf "$dest"; log "clone attempt $attempt failed for $name, retrying"; sleep 5; }
+    done
+    [[ -d "$dest/.git" ]] || { echo "[bootstrap] ERROR: failed to clone $repo" >&2; exit 1; }
   fi
 done
 
